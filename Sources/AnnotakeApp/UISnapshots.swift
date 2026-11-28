@@ -34,6 +34,7 @@ enum UISnapshots {
         write(frameViewer(filmstrip.strip, position: 2), to: directory, as: "frame-viewer.png")
         write(frameViewer(filmstrip.strip, position: 1), to: directory, as: "frame-viewer-removed.png")
         renderCrops(to: directory)
+        renderAreaChooser(to: directory)
         write(menuBarIcon(), to: directory, as: "menubar.png")
 
         var problems: [String] = []
@@ -227,6 +228,48 @@ enum UISnapshots {
         return view
     }
 
+    /// Area recording (area design §4.2, §4.4): the overlay with its hint, a drag in progress with its size label,
+    /// a drag still too small, one into the screen's corner, and the outline alone. Each is drawn over a stand-in
+    /// screen that is light on the left and dark on the right, since the real overlay sits on whatever is there.
+    @MainActor
+    private static func renderAreaChooser(to directory: URL) {
+        let screen = CGSize(width: 1200, height: 750)
+        func mouse(_ type: NSEvent.EventType, _ view: NSView, at point: CGPoint) {
+            guard let event = NSEvent.mouseEvent(with: type, location: view.convert(point, to: nil), modifierFlags: [],
+                                                 timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0,
+                                                 clickCount: 1, pressure: 1) else { return }
+            type == .leftMouseDown ? view.mouseDown(with: event) : view.mouseDragged(with: event)
+        }
+        /// The overlay on the stand-in screen, with a drag held where it is, if any.
+        func scene(_ name: String, drag: (from: CGPoint, to: CGPoint)?) {
+            let backdrop = ScreenBackdropView(frame: CGRect(origin: .zero, size: screen))
+            let chooser = AreaChooserView(selection: AreaSelection(
+                screenFrame: CGRect(origin: .zero, size: screen), scale: 2, settings: Settings()))
+            // A Dock's height under the hint, as on a real screen.
+            chooser.hintBottomInset = 70 + PillPanel.bottomInset
+            backdrop.addSubview(chooser)
+            if let drag {
+                mouse(.leftMouseDown, chooser, at: drag.from)
+                mouse(.leftMouseDragged, chooser, at: drag.to)
+            }
+            write(backdrop, to: directory, as: name)
+        }
+        scene("area-chooser.png", drag: nil)
+        scene("area-chooser-drag.png", drag: (CGPoint(x: 150, y: 110), CGPoint(x: 880, y: 500)))
+        scene("area-chooser-small.png", drag: (CGPoint(x: 500, y: 300), CGPoint(x: 640, y: 370)))
+        scene("area-chooser-corner.png", drag: (CGPoint(x: 700, y: 330), CGPoint(x: 1500, y: 900)))
+
+        let backdrop = ScreenBackdropView(frame: CGRect(origin: .zero, size: screen))
+        let area = CGRect(x: 150, y: 110, width: 730, height: 390)
+        backdrop.addSubview(AreaOutlineView(frame: AreaOutlinePanel.frame(around: area)))
+        backdrop.addSubview(pill(PillText.recording(mode: .handsFree, elapsed: 12, frames: 5, maxFrames: 20,
+                                                    trigger: .rightCommand)))
+        if let pill = backdrop.subviews.last {
+            pill.setFrameOrigin(CGPoint(x: (screen.width - pill.frame.width) / 2, y: screen.height - 70 - 24 - pill.frame.height))
+        }
+        write(backdrop, to: directory, as: "area-outline.png")
+    }
+
     /// Cropping (spec §3.4): a drag in progress, a crop at rest with its buttons, one that reaches the bottom of the
     /// frame, and the filmstrip with a crop mark. The drags are real mouse events, so the views draw what a person
     /// would see.
@@ -369,5 +412,40 @@ enum UISnapshots {
     static func write(_ view: NSView, to directory: URL, as name: String) {
         guard let data = png(of: view) else { return }
         try? data.write(to: directory.appending(path: name), options: .atomic)
+    }
+}
+
+/// A stand-in for a screen under the area chooser: a light page on the left and a dark one on the right, each with
+/// a window's worth of rows, so the overlay's dim, hint, label, and edge can be judged over both.
+private final class ScreenBackdropView: NSView {
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let halves: [(CGRect, NSColor, NSColor, NSColor)] = [
+            (CGRect(x: 0, y: 0, width: bounds.midX, height: bounds.height), NSColor(white: 0.97, alpha: 1),
+             NSColor(white: 0.2, alpha: 1), NSColor(white: 0.82, alpha: 1)),
+            (CGRect(x: bounds.midX, y: 0, width: bounds.midX, height: bounds.height), NSColor(white: 0.11, alpha: 1),
+             NSColor(white: 0.92, alpha: 1), NSColor(white: 0.3, alpha: 1)),
+        ]
+        for (rect, page, ink, rule) in halves {
+            page.setFill()
+            rect.fill()
+            rule.setFill()
+            CGRect(x: rect.minX, y: 56, width: rect.width, height: 1).fill()
+            let title: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 20, weight: .semibold),
+                                                        .foregroundColor: ink]
+            ("Checkout" as NSString).draw(at: CGPoint(x: rect.minX + 32, y: 18), withAttributes: title)
+            let body: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: ink]
+            for row in 0..<14 {
+                let y = 84 + CGFloat(row) * 44
+                ("Order \(1041 + row) · 3 items · Ships tomorrow" as NSString)
+                    .draw(at: CGPoint(x: rect.minX + 32, y: y), withAttributes: body)
+                rule.setFill()
+                CGRect(x: rect.minX + 32, y: y + 30, width: rect.width - 64, height: 1).fill()
+            }
+            // A button's worth of colour, to see the dim over it.
+            NSColor.systemBlue.setFill()
+            NSBezierPath(roundedRect: CGRect(x: rect.maxX - 152, y: 14, width: 120, height: 30), xRadius: 6, yRadius: 6).fill()
+        }
     }
 }

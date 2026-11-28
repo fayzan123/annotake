@@ -44,6 +44,11 @@ final class SessionController: InputMonitorDelegate {
     let settingsStore: SettingsStore
     private let contentCache: ShareableContentCache
     private let pill: PillPanel
+    /// The overlay a hands-free recording's area is dragged on, and the line around the area while it records.
+    private let areaChooser = AreaChooserController()
+    private let areaOutline = AreaOutlinePanel()
+    /// The area just dragged, for the recording that starts next (global points, top-left origin).
+    private var chosenArea: CGRect?
     private let ax = AXClient()
     private let flags: WebAccessibilityFlagSetter
     private let context: ContextTracker
@@ -111,7 +116,7 @@ final class SessionController: InputMonitorDelegate {
     func handle(_ input: SessionMachine.Input, at time: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         // Taken only while idle: a change applies to what starts next, never a hold or a recording.
         let settings = settingsStore.settings
-        machine.prepare(sounds: settings.sounds, asksForArea: false)
+        machine.prepare(sounds: settings.sounds, asksForArea: settings.recordTarget == .area)
         for effect in machine.handle(input, at: time) {
             run(effect, at: time)
         }
@@ -166,21 +171,70 @@ final class SessionController: InputMonitorDelegate {
             captures[id] = nil
         case .resetGestures:
             inputMonitor?.recordingEnded()
-        case .chooseArea, .dismissAreaChooser:
-            // The chooser arrives with its own commit; until then the machine is never asked for an area.
-            break
+        case .chooseArea:
+            chooseArea(at: time)
+        case .dismissAreaChooser:
+            areaChooser.dismiss()
         }
+    }
+
+    // MARK: - The area
+
+    /// The overlay on the cursor's screen (area design §4.2). Nothing records until an area is dragged on it.
+    private func chooseArea(at time: TimeInterval) {
+        // Without Screen Recording, the usual message shows instead of the overlay.
+        guard Permissions.status().screenRecording else {
+            handle(.engineFailed(.screenRecordingPermission), at: time)
+            return
+        }
+        guard let screen = Self.screen(containing: Self.cursorLocation()) else {
+            handle(.engineFailed(.contentUnavailable), at: time)
+            return
+        }
+        // The lookup runs while the area is dragged, so the release goes straight to the stream.
+        Task { _ = try? await contentCache.current() }
+        log("choosing the area")
+        areaChooser.show(on: screen, settings: settingsStore.settings,
+                         onChosen: { [weak self] area in self?.areaChosen(area) },
+                         onCancel: { [weak self] in self?.areaCancelled() })
+    }
+
+    /// The area is kept for the recording the machine starts in answer.
+    private func areaChosen(_ area: CGRect) {
+        guard machine.state == .choosingArea else { return }
+        chosenArea = area
+        handle(.areaChosen)
+    }
+
+    /// Esc in the overlay, sleep, a lock, or a display change.
+    private func areaCancelled() {
+        log("the area wasn't chosen")
+        handle(.areaCancelled)
+    }
+
+    /// The area the next recording takes: one use, and only by a hands-free recording, which is what asked for it.
+    private func takeChosenArea(for mode: RecordingMode) -> CGRect? {
+        Self.take(&chosenArea, for: mode)
+    }
+
+    nonisolated static func take(_ chosen: inout CGRect?, for mode: RecordingMode) -> CGRect? {
+        defer { chosen = nil }
+        return mode == .handsFree ? chosen : nil
     }
 
     // MARK: - The engine
 
     private func startEngine(_ mode: RecordingMode, at time: TimeInterval) {
         let recording = Recording(mode: mode, startedAt: time)
-        recording.screen = Self.screen(containing: Self.cursorLocation())
+        recording.area = takeChosenArea(for: mode)
+        // The pill goes on the area's screen; the pointer may have left it since the drag.
+        let anchor = recording.area.map { CGPoint(x: $0.midX, y: $0.midY) } ?? Self.cursorLocation()
+        recording.screen = Self.screen(containing: anchor)
         current = recording
         pill.place(on: recording.screen)
+        if let area = recording.area { areaOutline.show(around: area) }
         startElapsedTimer()
-        log("recording starting (\(mode == .hold ? "hold" : "hands-free"))")
+        log("recording starting (\(mode == .hold ? "hold" : "hands-free")\(recording.area == nil ? "" : ", area"))")
         Task { await startCapture(recording) }
     }
 
@@ -254,6 +308,7 @@ final class SessionController: InputMonitorDelegate {
         } catch {
             log("recording couldn't start: \(error)")
             if recording === current { disconnectInputs() }
+            if recording === current { areaOutline.hide() }
             if let id = recording.captureID {
                 handle(.exported(captureID: id, success: false))
             } else if recording === current {
@@ -270,6 +325,7 @@ final class SessionController: InputMonitorDelegate {
         stopped = recording
         recording.ended = true
         recording.pipeline?.stop()
+        areaOutline.hide()
         disconnectInputs()
         stopElapsedTimer()
     }
@@ -280,6 +336,7 @@ final class SessionController: InputMonitorDelegate {
         recording.ended = true
         recording.discarded = true
         recording.pipeline?.discard()
+        areaOutline.hide()
         disconnectInputs()
         stopElapsedTimer()
         log("recording discarded")

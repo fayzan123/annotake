@@ -415,7 +415,6 @@ final class RecordingPipeline: @unchecked Sendable {
         }
 
         let stopUptime = self.stopUptime ?? ProcessInfo.processInfo.systemUptime
-        let settings = configuration.settings
         let store = configuration.store
         let target = configuration.targetDescription
         let created = startDate

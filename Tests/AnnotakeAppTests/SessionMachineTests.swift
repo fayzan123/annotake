@@ -394,7 +394,7 @@ struct SessionMachineTests {
         let lines = try PillTextTests.sourceLines("Sources/AnnotakeApp/SessionController.swift")
         let handle = lines.firstIndex { $0.hasPrefix("func handle(_ input: SessionMachine.Input") }
         let start = try #require(handle, "SessionController declares handle(_:at:)")
-        let call = "machine.prepare(sounds: settings.sounds, asksForArea: false)"
+        let call = "machine.prepare(sounds: settings.sounds, asksForArea: settings.recordTarget == .area)"
         let prepare = lines[start...].firstIndex(of: call)
         let effects = lines[start...].firstIndex(of: "for effect in machine.handle(input, at: time) {")
         let prepared = try #require(prepare, "handle(_:at:) prepares the machine")
