@@ -25,6 +25,41 @@ enum ExportFixtures {
         return context.makeImage()!
     }
 
+    /// Large enough to crop: 1000 × 600, gray, with a white 20 px block whose top-left corner is at (400, 200).
+    static let largeWidth = 1000, largeHeight = 600
+    static let blockOrigin = PixelPoint(x: 400, y: 200)
+
+    static func largeImage() -> CGImage {
+        let space = CGColorSpace(name: CGColorSpace.sRGB)!
+        let context = CGContext(data: nil, width: largeWidth, height: largeHeight, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.setFillColor(CGColor(colorSpace: space, components: [0.5, 0.5, 0.5, 1])!)
+        context.fill(CGRect(x: 0, y: 0, width: largeWidth, height: largeHeight))
+        context.setFillColor(CGColor(colorSpace: space, components: [1, 1, 1, 1])!)
+        // Core Graphics counts rows from the bottom.
+        context.fill(CGRect(x: Int(blockOrigin.x), y: largeHeight - Int(blockOrigin.y) - 20, width: 20, height: 20))
+        return context.makeImage()!
+    }
+
+    /// Writes a large `.raw/frame-<i>.png` for each index.
+    static func writeLargeRawFrames(_ indices: [Int], into pending: PendingCapture) throws {
+        let image = largeImage()
+        for index in indices {
+            try PNGFile.write(image, to: pending.rawFrameURL(frameIndex: index))
+        }
+    }
+
+    /// Every file under the folder with its bytes, by relative path.
+    static func contents(_ folder: URL) -> [String: Data] {
+        var files: [String: Data] = [:]
+        for path in tree(folder) {
+            if let data = try? Data(contentsOf: URL(fileURLWithPath: folder.standardizedFileURL.path + path)) {
+                files[path] = data
+            }
+        }
+        return files
+    }
+
     /// Writes `.raw/frame-<i>.png` for each index.
     static func writeRawFrames(_ indices: [Int], into pending: PendingCapture) throws {
         for index in indices {

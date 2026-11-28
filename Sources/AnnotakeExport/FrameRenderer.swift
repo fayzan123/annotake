@@ -43,8 +43,10 @@ public enum FrameRenderer {
     static let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
 
     /// A marker for each click inside the frame. Numbered badges appear only when there are two or more.
-    public static func markerLayout(clickPoints: [PixelPoint], width: Int, height: Int) -> [MarkerLayout] {
-        let radius = CGFloat(width) / widthPerMarkerRadius
+    /// The markers are sized for `sizingWidth`, the frame's own width unless given.
+    public static func markerLayout(clickPoints: [PixelPoint], width: Int, height: Int,
+                                    sizingWidth: Int? = nil) -> [MarkerLayout] {
+        let radius = CGFloat(sizingWidth ?? width) / widthPerMarkerRadius
         let inside = clickPoints.filter { $0.x >= 0 && $0.y >= 0 && $0.x < Double(width) && $0.y < Double(height) }
         return inside.enumerated().map { offset, point in
             let badge = inside.count < 2 ? nil : MarkerLayout.Badge(
@@ -54,12 +56,62 @@ public enum FrameRenderer {
         }
     }
 
+    /// The markers of a frame cropped to `crop`: clicks shift by the crop's origin, those outside it are
+    /// dropped, and the size has a floor (CropRules.markerSizingFloor), since width ÷ 80 is 5 px on a
+    /// 400 px crop.
+    public static func markerLayout(clickPoints: [PixelPoint], croppedTo crop: PixelRect) -> [MarkerLayout] {
+        let shifted = clickPoints.map { PixelPoint(x: $0.x - Double(crop.x), y: $0.y - Double(crop.y)) }
+        return markerLayout(clickPoints: shifted, width: crop.width, height: crop.height,
+                            sizingWidth: max(crop.width, CropRules.markerSizingFloor))
+    }
+
+    /// The crop as `render` applies it: clamped to the frame and, with the caption strip on, cut at the
+    /// bottom so the finished image stays within 2000 px. Nil when it's too small to use, and then the
+    /// frame renders whole.
+    public static func usableCrop(_ crop: PixelRect, frameWidth: Int, frameHeight: Int, options: RenderOptions) -> PixelRect? {
+        guard let inFrame = CropRules.clamped(crop, frameWidth: frameWidth, frameHeight: frameHeight) else { return nil }
+        guard options.captionStrip else { return inFrame }
+        return CropRules.clamped(inFrame, frameWidth: frameWidth, frameHeight: frameHeight,
+                                 stripReserve: CropRules.stripReserve(forWidth: inFrame.width))
+    }
+
+    /// The caption strip's height for this frame, as `render` draws it. `width` is the rendered width:
+    /// the crop's for a cropped frame.
+    public static func stripHeight(line1: String, width: Int, options: RenderOptions, cropped: Bool) -> Int {
+        guard options.captionStrip else { return 0 }
+        let sizing = cropped ? max(width, CropRules.captionSizingFloor) : nil
+        return CaptionLayout.stripHeight(lineCount1: CaptionLayout.wrap(line1, width: width, sizingWidth: sizing).count,
+                                         width: width, sizingWidth: sizing)
+    }
+
     /// The frame on top, the caption strip under it, markers over the frame. RGBA8, sRGB.
-    public static func render(frame: CGImage, line1: String, line2: String,
-                              clickPoints: [PixelPoint], options: RenderOptions) -> CGImage {
+    ///
+    /// With a crop (raw-frame pixels), the frame is cut to it first, and the strip and markers are drawn on
+    /// what's left: click points shift by the crop's origin, and the caption and markers have a minimum
+    /// size. Without one, the frame renders exactly as it always has.
+    public static func render(frame: CGImage, line1: String, line2: String, clickPoints: [PixelPoint],
+                              options: RenderOptions, crop: PixelRect? = nil) -> CGImage {
+        guard let crop,
+              let usable = usableCrop(crop, frameWidth: frame.width, frameHeight: frame.height, options: options),
+              let cut = frame.cropping(to: CGRect(x: usable.x, y: usable.y, width: usable.width, height: usable.height))
+        else {
+            return draw(frame: frame, line1: line1, line2: line2, clickPoints: clickPoints, options: options,
+                        captionSizing: nil, markerSizing: nil)
+        }
+        let shifted = clickPoints.map { PixelPoint(x: $0.x - Double(usable.x), y: $0.y - Double(usable.y)) }
+        return draw(frame: cut, line1: line1, line2: line2, clickPoints: shifted, options: options,
+                    captionSizing: max(cut.width, CropRules.captionSizingFloor),
+                    markerSizing: max(cut.width, CropRules.markerSizingFloor))
+    }
+
+    /// `captionSizing` and `markerSizing`: the widths the caption and the markers are sized for, when not
+    /// the frame's own.
+    private static func draw(frame: CGImage, line1: String, line2: String, clickPoints: [PixelPoint],
+                             options: RenderOptions, captionSizing: Int?, markerSizing: Int?) -> CGImage {
         let width = frame.width
-        let lines = options.captionStrip ? CaptionLayout.wrap(line1, width: width) : []
-        let stripHeight = options.captionStrip ? CaptionLayout.stripHeight(lineCount1: lines.count, width: width) : 0
+        let lines = options.captionStrip ? CaptionLayout.wrap(line1, width: width, sizingWidth: captionSizing) : []
+        let stripHeight = options.captionStrip
+            ? CaptionLayout.stripHeight(lineCount1: lines.count, width: width, sizingWidth: captionSizing) : 0
         let height = frame.height + stripHeight
         let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                 space: sRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
@@ -72,7 +124,8 @@ public enum FrameRenderer {
         if options.clickMarkers {
             context.saveGState()
             context.clip(to: CGRect(x: 0, y: stripHeight, width: width, height: frame.height))
-            for marker in markerLayout(clickPoints: clickPoints, width: width, height: frame.height) {
+            for marker in markerLayout(clickPoints: clickPoints, width: width, height: frame.height,
+                                       sizingWidth: markerSizing) {
                 drawMarker(marker, in: context, flipped: flipped)
             }
             context.restoreGState()
@@ -81,7 +134,7 @@ public enum FrameRenderer {
         if options.captionStrip {
             context.setFillColor(stripColor)
             context.fill(CGRect(x: 0, y: 0, width: width, height: stripHeight))
-            let metrics = CaptionLayout.metrics(forWidth: width)
+            let metrics = CaptionLayout.metrics(forWidth: captionSizing ?? width)
             let available = Double(width - 2 * metrics.padding)
             var top = Double(frame.height + metrics.padding)
             let font1 = CaptionFonts.line1(size: metrics.fontSize1)

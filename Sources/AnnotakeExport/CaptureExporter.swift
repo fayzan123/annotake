@@ -18,7 +18,8 @@ public struct FinishedCapture: Sendable, Equatable {
     }
 }
 
-/// Turns picked frames into a finished capture folder, and applies filmstrip trims (spec §3.4, §4.1).
+/// Turns picked frames into a finished capture folder, and applies the filmstrip's removals and crops
+/// (spec §3.4, §4.1).
 public enum CaptureExporter {
     public static let concurrentRenders = 4
     static let stepsFileName = "steps.md"
@@ -36,7 +37,8 @@ public enum CaptureExporter {
             for url in rawFrameFiles(in: pending.rawDirectory) where !picked.contains(url.frameIndex ?? -1) {
                 try FileManager.default.removeItem(at: url)
             }
-            try render(result, options: options, rawFrame: pending.rawFrameURL(frameIndex:), into: pending.directory)
+            try render(result, options: options, crops: [:], rawFrame: pending.rawFrameURL(frameIndex:),
+                       into: pending.directory)
             let manifest = CaptureManifest(name: name, target: target, created: created, render: options,
                                            result: result, removed: [])
             try writeDocuments(manifest, folder: pending.directory)
@@ -52,16 +54,38 @@ public enum CaptureExporter {
     /// frames move to `.raw/removed/`, and the rest are re-rendered and renumbered with no gaps.
     /// The re-renders are staged first, so a failure leaves the capture as it was.
     public static func remove(frameIndices: Set<Int>, from folder: URL) throws -> FinishedCapture {
+        try edit(removing: frameIndices, crops: [:], in: folder)
+    }
+
+    /// Applies the filmstrip's removals and crop changes in one staged re-render, so a failure leaves the
+    /// capture as it was (spec §3.4).
+    /// - Parameters:
+    ///   - frameIndices: frames to remove, as `remove` does.
+    ///   - crops: a crop to set per frame index, in raw-frame pixels; a nil value resets that frame to its
+    ///     full size. Frames not named keep the crop they have. A removed frame's crop goes with it.
+    /// With nothing to remove and no crop that changes, the capture is returned untouched.
+    public static func edit(removing frameIndices: Set<Int>, crops: [Int: PixelRect?],
+                            in folder: URL) throws -> FinishedCapture {
         let old = try load(folder)
         let frames = old.manifest.result.frames
         guard frames.contains(where: { !frameIndices.contains($0.frameIndex) }) else {
             throw CaptureStoreError.cannotRemoveAllFrames
         }
+        let removing = frames.filter { frameIndices.contains($0.frameIndex) }
+        let remaining = Set(frames.map(\.frameIndex)).subtracting(frameIndices)
+        var newCrops = old.manifest.crops
+        for (frameIndex, crop) in crops {
+            newCrops[frameIndex] = crop
+        }
+        newCrops = newCrops.filter { remaining.contains($0.key) }
+        if removing.isEmpty && newCrops == old.manifest.crops { return old }
+
         var manifest = old.manifest
         manifest.result = PickResult(frames: FrameEditing.removing(frameIndices: frameIndices, from: frames),
                                      candidateCount: old.manifest.result.candidateCount,
                                      duration: old.manifest.result.duration)
-        manifest.removed += frames.filter { frameIndices.contains($0.frameIndex) }
+        manifest.removed += removing
+        manifest.crops = newCrops
 
         let raw = folder.appending(path: CaptureStore.rawFolderName)
         let staging = raw.appending(path: stagingFolderName)
@@ -69,8 +93,8 @@ public enum CaptureExporter {
         try? files.removeItem(at: staging)
         try files.createDirectory(at: staging, withIntermediateDirectories: true)
         defer { try? files.removeItem(at: staging) }
-        try render(manifest.result, options: manifest.render, rawFrame: { rawFrameURL(in: raw, frameIndex: $0) },
-                   into: staging)
+        try render(manifest.result, options: manifest.render, crops: newCrops,
+                   rawFrame: { rawFrameURL(in: raw, frameIndex: $0) }, into: staging)
 
         let removed = raw.appending(path: removedFolderName)
         try files.createDirectory(at: removed, withIntermediateDirectories: true)
@@ -110,9 +134,10 @@ public enum CaptureExporter {
             .filter { $0.frameIndex != nil }
     }
 
-    /// Renders each frame from its raw PNG into `folder`, at most `concurrentRenders` at a time.
-    private static func render(_ result: PickResult, options: RenderOptions, rawFrame: (Int) -> URL,
-                               into folder: URL) throws {
+    /// Renders each frame from its raw PNG into `folder`, at most `concurrentRenders` at a time. A frame
+    /// with a crop is cut to it first.
+    private static func render(_ result: PickResult, options: RenderOptions, crops: [Int: PixelRect],
+                               rawFrame: (Int) -> URL, into folder: URL) throws {
         let frames = result.frames
         let names = fileNames(for: result)
         let sources = frames.map { rawFrame($0.frameIndex) }
@@ -130,7 +155,7 @@ public enum CaptureExporter {
                         line1: Captions.line1(for: frame, number: position + 1, total: frames.count),
                         line2: Captions.line2(for: frame.context),
                         clickPoints: options.clickMarkers ? frame.clickPoints : [],
-                        options: options)
+                        options: options, crop: crops[frame.frameIndex])
                     try PNGFile.write(image, to: folder.appending(path: names[position]))
                 } catch {
                     firstError.withLock { first in

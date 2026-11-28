@@ -97,6 +97,138 @@ struct FrameRendererTests {
         #expect(single.first?.badge == nil)
     }
 
+    // MARK: - Cropped frames (spec §4.2)
+
+    /// A 1920 × 1080 gray frame with a white 10 px block at (400, 200) and a black one ending at (1200, 600):
+    /// the first and last pixels of the crop (400, 200, 800, 400).
+    func markedFrame() -> CGImage {
+        let width = 1920, height = 1080
+        let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: Self.sRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.setFillColor(CGColor(colorSpace: Self.sRGB, components: [0.5, 0.5, 0.5, 1])!)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        context.setFillColor(CGColor(colorSpace: Self.sRGB, components: [1, 1, 1, 1])!)
+        context.fill(CGRect(x: 400, y: height - 200 - 10, width: 10, height: 10))
+        context.setFillColor(CGColor(colorSpace: Self.sRGB, components: [0, 0, 0, 1])!)
+        context.fill(CGRect(x: 1190, y: height - 590 - 10, width: 10, height: 10))
+        return context.makeImage()!
+    }
+
+    let crop = PixelRect(x: 400, y: 200, width: 800, height: 400)
+    let caption = #"3/8 · 0:07 · Clicked button "Save""#
+
+    @Test func cropRendersOnlyTheCrop() {
+        let image = FrameRenderer.render(frame: markedFrame(), line1: caption, line2: "Safari — Apple",
+                                         clickPoints: [], options: both, crop: crop)
+        let strip = FrameRenderer.stripHeight(line1: caption, width: 800, options: both, cropped: true)
+        #expect(strip == CaptionLayout.stripHeight(lineCount1: 1, width: 800, sizingWidth: 1024))
+        #expect(image.width == 800)
+        #expect(image.height == 400 + strip)
+
+        let pixels = Pixels(image)
+        #expect(isClose(pixels[2, 2], 255, 255, 255))         // the frame's (402, 202)
+        #expect(isClose(pixels[797, 397], 0, 0, 0))           // the frame's (1197, 597)
+        #expect(isClose(pixels[400, 200], 128, 128, 128))
+        #expect(isClose(pixels[5, 402], 0x1C, 0x1C, 0x1E))    // the strip starts right under the crop
+    }
+
+    @Test func cropWithoutTheStripIsJustTheCrop() {
+        let image = FrameRenderer.render(frame: markedFrame(), line1: caption, line2: "", clickPoints: [],
+                                         options: neither, crop: crop)
+        #expect(image.width == 800)
+        #expect(image.height == 400)
+        #expect(FrameRenderer.stripHeight(line1: caption, width: 800, options: neither, cropped: true) == 0)
+    }
+
+    @Test func croppedMarkersShiftAndKeepAMinimumSize() {
+        let inside = FrameRenderer.markerLayout(clickPoints: [PixelPoint(x: 500, y: 300)], croppedTo: crop)
+        #expect(inside.map(\.center) == [PixelPoint(x: 100, y: 100)])
+        #expect(inside.map(\.radius) == [12])   // sized as if 960 px wide, not 800 ÷ 80 = 10
+        #expect(FrameRenderer.markerLayout(clickPoints: [PixelPoint(x: 100, y: 100)], croppedTo: crop).isEmpty)
+
+        // Two clicks, one of them cut away: the one left has no number.
+        let one = FrameRenderer.markerLayout(clickPoints: [PixelPoint(x: 100, y: 100), PixelPoint(x: 500, y: 300)],
+                                             croppedTo: crop)
+        #expect(one.count == 1)
+        #expect(one.first?.badge == nil)
+
+        // A crop wider than the floor sizes its markers from its own width, as a frame does.
+        let wide = PixelRect(x: 0, y: 0, width: 1600, height: 900)
+        #expect(FrameRenderer.markerLayout(clickPoints: [PixelPoint(x: 10, y: 10)], croppedTo: wide).map(\.radius) == [20])
+    }
+
+    @Test func croppedMarkerIsDrawnAtTheShiftedSpot() {
+        let image = FrameRenderer.render(frame: grayFrame(width: 1920, height: 1080), line1: "", line2: "",
+                                         clickPoints: [PixelPoint(x: 800, y: 400), PixelPoint(x: 100, y: 100)],
+                                         options: markersOnly, crop: crop)
+        let pixels = Pixels(image)
+        let ring = pixels[412, 200]   // 12 px right of the click, now at (400, 200)
+        #expect(ring.r > 200 && ring.g < 110 && ring.b < 110)
+        #expect(isClose(pixels[400, 200], 128, 128, 128))
+    }
+
+    /// Global constraint: an uncropped frame renders exactly as before.
+    @Test func cropNilMatchesTheRenderWithoutIt() {
+        let frame = markedFrame()
+        let clicks = [PixelPoint(x: 500, y: 300), PixelPoint(x: 900, y: 500)]
+        let without = FrameRenderer.render(frame: frame, line1: caption, line2: "Safari", clickPoints: clicks, options: both)
+        let with = FrameRenderer.render(frame: frame, line1: caption, line2: "Safari", clickPoints: clicks, options: both,
+                                        crop: nil)
+        #expect(Pixels(with).bytes == Pixels(without).bytes)
+        #expect(FrameRenderer.stripHeight(line1: caption, width: 1920, options: both, cropped: false) == 129)
+        #expect(without.height == 1080 + 129)
+    }
+
+    /// A narrow window recording that isn't cropped keeps its small text: the floors are for crops only.
+    @Test func anUncroppedNarrowFrameHasNoFloor() {
+        let image = FrameRenderer.render(frame: grayFrame(width: 640, height: 384), line1: caption, line2: "Safari",
+                                         clickPoints: [], options: both)
+        #expect(image.height == 384 + 43)
+        #expect(FrameRenderer.stripHeight(line1: caption, width: 640, options: both, cropped: false) == 43)
+    }
+
+    /// What is left after clamping is 120 × 80, under the minimum: the frame renders whole.
+    @Test func unusableCropRendersTheFullFrame() {
+        let frame = markedFrame()
+        let full = FrameRenderer.render(frame: frame, line1: caption, line2: "Safari", clickPoints: [], options: both)
+        let cropped = FrameRenderer.render(frame: frame, line1: caption, line2: "Safari", clickPoints: [], options: both,
+                                           crop: PixelRect(x: 1800, y: 1000, width: 800, height: 400))
+        #expect(cropped.width == 1920)
+        #expect(Pixels(cropped).bytes == Pixels(full).bytes)
+    }
+
+    @Test func overhangingCropIsClampedToTheFrame() {
+        let image = FrameRenderer.render(frame: markedFrame(), line1: caption, line2: "", clickPoints: [], options: neither,
+                                         crop: PixelRect(x: 1400, y: 800, width: 800, height: 400))
+        #expect(image.width == 520)
+        #expect(image.height == 280)
+    }
+
+    /// A tall window cropped to its full height: the strip is sized for 1024 px, so the crop gives up rows
+    /// at the bottom to stay within 2000.
+    @Test func tallCropLeavesRoomForItsStrip() {
+        let image = FrameRenderer.render(frame: grayFrame(width: 600, height: 1920), line1: CaptionLayoutTests.tenLongActions,
+                                         line2: "Safari", clickPoints: [], options: both,
+                                         crop: PixelRect(x: 0, y: 0, width: 600, height: 1920))
+        #expect(image.width == 600)
+        #expect(image.height == 2000)
+        let short = FrameRenderer.render(frame: grayFrame(width: 600, height: 1920), line1: caption, line2: "Safari",
+                                         clickPoints: [], options: both, crop: PixelRect(x: 0, y: 0, width: 600, height: 1920))
+        #expect(short.height <= 2000)
+        #expect(short.height == 1888 + 70)
+    }
+
+    /// Width ÷ 64 would be 6 px text on a 400 px crop; the floor keeps line 1 at 16 px.
+    @Test func smallCropKeepsReadableText() {
+        let small = PixelRect(x: 0, y: 0, width: 400, height: 300)
+        let image = FrameRenderer.render(frame: markedFrame(), line1: caption, line2: "Safari", clickPoints: [],
+                                         options: both, crop: small)
+        let lines = CaptionLayout.wrap(caption, width: 400, sizingWidth: 1024).count
+        #expect(image.width == 400)
+        #expect(image.height == 300 + CaptionLayout.stripHeight(lineCount1: lines, width: 400, sizingWidth: 1024))
+        #expect(image.height - 300 > CaptionLayout.stripHeight(lineCount1: lines, width: 400))
+    }
+
     @Test func longCaptionsStayInBudget() {
         let image = FrameRenderer.render(frame: grayFrame(width: 1920, height: 1246),
                                          line1: CaptionLayoutTests.tenLongActions,
@@ -134,5 +266,23 @@ struct FrameRendererTests {
             .appending(path: "../../build/samples").standardized
         try FileManager.default.createDirectory(at: samples, withIntermediateDirectories: true)
         try PNGFile.write(image, to: samples.appending(path: "render.png"))
+    }
+
+    /// Writes build/samples/crop-400.png and crop-800.png: the smallest crop and a mid-sized one, to judge
+    /// the caption and marker floors by eye.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["ANNOTAKE_WRITE_SAMPLES"] == "1"))
+    func writeSampleCrops() throws {
+        let line1 = #"3/8 · 0:07 · Clicked button "Save" → Clicked checkbox "Remember me""#
+        let samples = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().appending(path: "build/samples")
+        try FileManager.default.createDirectory(at: samples, withIntermediateDirectories: true)
+        let clicks = [PixelPoint(x: 500, y: 300), PixelPoint(x: 700, y: 350)]
+        for (name, crop) in [("crop-400", PixelRect(x: 400, y: 200, width: 400, height: 200)),
+                             ("crop-800", PixelRect(x: 400, y: 200, width: 800, height: 400))] {
+            let image = FrameRenderer.render(frame: markedFrame(), line1: line1,
+                                             line2: "Google Chrome — Dayforce · Timesheets", clickPoints: clicks,
+                                             options: both, crop: crop)
+            try PNGFile.write(image, to: samples.appending(path: "\(name).png"))
+        }
     }
 }

@@ -32,9 +32,10 @@ public enum CaptionLayout {
                        gap: Int((gapRatio * fontSize1).rounded()))
     }
 
-    /// 2·padding + n·lineHeight1 + gap + lineHeight2.
-    public static func stripHeight(lineCount1: Int, width: Int) -> Int {
-        let metrics = metrics(forWidth: width)
+    /// 2·padding + n·lineHeight1 + gap + lineHeight2. `sizingWidth` is the width the text is sized for,
+    /// when it isn't the frame's own: a cropped frame's floor (CropRules.captionSizingFloor).
+    public static func stripHeight(lineCount1: Int, width: Int, sizingWidth: Int? = nil) -> Int {
+        let metrics = metrics(forWidth: sizingWidth ?? width)
         return 2 * metrics.padding + lineCount1 * metrics.lineHeight1 + metrics.gap + metrics.lineHeight2
     }
 
@@ -43,9 +44,10 @@ public enum CaptionLayout {
     }
 
     /// Line 1 broken into 1…3 lines that each fit within width − 2·padding. When the text needs more,
-    /// the third line is cut and ends with "…".
-    public static func wrap(_ line1: String, width: Int) -> [String] {
-        let metrics = metrics(forWidth: width)
+    /// the third line is cut and ends with "…". The text is sized for `sizingWidth`, the frame's own
+    /// width unless given.
+    public static func wrap(_ line1: String, width: Int, sizingWidth: Int? = nil) -> [String] {
+        let metrics = metrics(forWidth: sizingWidth ?? width)
         let available = Double(width - 2 * metrics.padding)
         let text = line1 as NSString
         let typesetter = CTTypesetterCreateWithAttributedString(
@@ -73,6 +75,11 @@ public enum CaptionLayout {
             attributes[NSAttributedString.Key(kCTForegroundColorAttributeName as String)] = color
         }
         return NSAttributedString(string: string, attributes: attributes)
+    }
+
+    /// How wide a string is in line 1's font at this size.
+    public static func width(of string: String, fontSize: CGFloat) -> Double {
+        typographicWidth(of: string, font: CaptionFonts.line1(size: fontSize))
     }
 
     static func typographicWidth(of string: String, font: CTFont) -> Double {
