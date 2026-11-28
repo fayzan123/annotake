@@ -104,9 +104,14 @@ final class RecordingPipeline: @unchecked Sendable {
     }
 
     /// The output size for a source, following the frame-size and caption-strip settings (spec §4.2).
-    static func outputSize(sourcePixels: CGSize, settings: Settings) -> OutputSize {
-        OutputSizing.fit(sourcePixels: sourcePixels, longEdge: settings.longEdge,
-                         stripRatio: settings.captionStrip ? CaptionLayout.maxHeightRatio : 0)
+    /// With `floors`, an area recording, whose captions have the crop's floors: the frame leaves room for the
+    /// tallest floored strip, which under a narrow frame is taller than the ratio allows for.
+    static func outputSize(sourcePixels: CGSize, settings: Settings, floors: Bool = false) -> OutputSize {
+        OutputSizing.fit(
+            sourcePixels: sourcePixels, longEdge: settings.longEdge,
+            stripRatio: settings.captionStrip ? CaptionLayout.maxHeightRatio : 0,
+            minimumStrip: floors && settings.captionStrip
+                ? CaptionLayout.maxStripHeight(forWidth: CropRules.captionSizingFloor) : 0)
     }
 
     /// The current mapping from global points to output pixels. Safe from any thread.
