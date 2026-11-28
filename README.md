@@ -77,6 +77,9 @@ For something quick, **hold Right ⌘**, click, and let go. **Right ⌘ + Esc** 
 Click the card to review it first: ← → flips through the frames, ⌫ removes one, and Return applies.
 Full screen, drag across a frame to crop it: A gives every frame the same crop, and R resets one.
 
+**What gets recorded** is the screen your cursor is on. Settings → Record can make that one screen, one window, or an **area**:
+with Area chosen, a double-tap dims the screen, you drag the part that matters, and only that part is recorded. A hold still records the whole screen.
+
 ## What you get
 
 Each recording is a folder of PNGs and a `steps.md` in `~/Pictures/Annotake`:
