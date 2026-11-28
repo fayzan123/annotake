@@ -138,4 +138,16 @@ struct InputBridgeTests {
         bridge.recorded(.scroll(globalPoint: CGPoint(x: 50, y: 50), pointDeltaX: 0, pointDeltaY: 50), at: 1.1)
         #expect(pipeline.calls == [.submit(.scroll(fractionOfViewport: 0.5))])
     }
+
+    /// The save events go to the picker as they are, with no label lookup (spec §5.3).
+    @Test(arguments: [InputEventKind.saveFrame, .saveArmed, .saveDisarmed])
+    func saveEventsAreSubmittedAsTheyAre(kind: InputEventKind) async {
+        let pipeline = FakePipeline()
+        let labels = FakeLabels()
+        let bridge = bridge(pipeline, labels)
+        bridge.recorded(.key(kind, keycode: 49), at: 1)
+        await bridge.settle()
+        #expect(pipeline.calls == [.submit(kind)])
+        #expect(labels.fieldLookups == 0)
+    }
 }

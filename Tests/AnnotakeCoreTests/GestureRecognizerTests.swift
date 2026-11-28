@@ -262,4 +262,47 @@ struct GestureRecognizerTests {
         #expect(r.handle(.otherKeyDown(at: 2.1, isEscape: false)) == [])
         #expect(r.recording == .handsFree)
     }
+
+    // MARK: - The save key (spec §3.1)
+
+    /// Trigger + the save key in hands-free mode: that press is not the first tap of the double-tap that
+    /// stops the recording.
+    @Test func saveInHandsFreeNeverStops() {
+        var r = startedHandsFree()
+        var events = r.handle(.triggerDown(at: 5.0))
+        events += r.handle(.otherKeyDown(at: 5.05, isEscape: false))
+        events += r.handle(.triggerUp(at: 5.1))          // within holdThreshold of the press
+        events += r.handle(.triggerDown(at: 5.3))        // within doubleTapWindow of the release
+        events += r.handle(.triggerUp(at: 5.35))
+        events += r.tick(now: 6)
+        #expect(events == [])
+        #expect(!events.contains(.stopHandsFree))
+        #expect(r.recording == .handsFree)
+
+        // A plain double-tap afterwards still stops it.
+        events = r.handle(.triggerDown(at: 7.0))
+        events += r.handle(.triggerUp(at: 7.1))
+        events += r.handle(.triggerDown(at: 7.2))
+        #expect(events == [.stopHandsFree])
+    }
+
+    /// Before a hold shows, the save key is a shortcut like any other key: the hold is discarded.
+    @Test func spaceBeforeTheRevealDiscardsTheHold() {
+        var r = GestureRecognizer()
+        #expect(r.handle(.triggerDown(at: 0)) == [])
+        #expect(r.handle(.otherKeyDown(at: 0.5, isEscape: false)) == [.startHold, .discardHold])
+        #expect(r.recording == nil)
+    }
+
+    /// Once a hold shows, the save key is part of the recording: it neither stops nor discards it.
+    @Test func saveInARevealedHoldKeepsRecording() {
+        var r = GestureRecognizer()
+        var events = r.handle(.triggerDown(at: 0))
+        events += r.tick(now: 0.8)
+        #expect(events == [.startHold, .revealHold])
+        #expect(r.handle(.otherKeyDown(at: 1.5, isEscape: false)) == [])
+        #expect(r.handle(.otherKeyDown(at: 1.6, isEscape: false)) == [])
+        #expect(r.recording == .hold)
+        #expect(r.handle(.triggerUp(at: 2)) == [.stopHold])
+    }
 }

@@ -10,6 +10,9 @@ public enum ActiveTapPolicy {
         case stripModifier(CGEventFlags)
         /// The Esc of trigger + Esc: swallowed, and turned into a cancel.
         case consumeAsCancel
+        /// The save key with the trigger down, in a recording that shows: swallowed, and turned into a
+        /// save. Its repeats are swallowed too.
+        case consumeAsSave
     }
 
     static let escape = Int64(kVK_Escape)
@@ -18,16 +21,33 @@ public enum ActiveTapPolicy {
         .otherMouseDown, .otherMouseUp, .otherMouseDragged, .scrollWheel,
     ]
 
+    /// `revealed`: the hold's pill is showing. Before that the hold may be a shortcut, so the save key
+    /// passes like any other key. A hands-free recording shows from its start.
     public static func decide(type: CGEventType, keycode: Int64, flags: CGEventFlags, mode: RecordingMode,
-                              triggerDown: Bool, trigger: TriggerKey) -> Decision {
+                              triggerDown: Bool, revealed: Bool, trigger: TriggerKey,
+                              saveKey: SaveKey = .current) -> Decision {
         if type == .keyDown && keycode == escape && triggerDown {
             return .consumeAsCancel
+        }
+        if type == .keyDown && triggerDown && (revealed || mode == .handsFree) && saveKey.keycodes.contains(keycode) {
+            return .consumeAsSave
         }
         let modifier = TriggerKeys.modifierFlag(for: trigger)
         if mode == .hold && pointerEvents.contains(type) && flags.contains(modifier) {
             return .stripModifier(modifier)
         }
         return .pass
+    }
+
+    /// Whether the listen tap leaves a key-down alone because the active tap swallows it as a save, so
+    /// the key is never also classified as typing. Without the active tap nothing swallows the key:
+    /// it reaches the app, and it is typing.
+    public static func listenSkipsKeyDown(keycode: Int64, flags: CGEventFlags, activeTapExists: Bool,
+                                          mode: RecordingMode?, triggerDown: Bool, revealed: Bool,
+                                          trigger: TriggerKey, saveKey: SaveKey = .current) -> Bool {
+        guard activeTapExists, let mode else { return false }
+        return decide(type: .keyDown, keycode: keycode, flags: flags, mode: mode, triggerDown: triggerDown,
+                      revealed: revealed, trigger: trigger, saveKey: saveKey) == .consumeAsSave
     }
 }
 

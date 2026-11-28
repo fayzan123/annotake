@@ -94,6 +94,10 @@ public final class InputMonitor: @unchecked Sendable {
     private var triggerDown = false
     private var lastRelease: TimeInterval?
     private var recording: RecordingMode?
+    /// The hold's pill is showing: from then on, trigger + the save key saves a frame (spec §3.1).
+    private var revealed = false
+    /// Set only while the active tap exists: without it the save key can't be swallowed, so nothing saves.
+    private var saveGesture: SaveGesture?
     private var thread: Thread?
     private var runLoop: CFRunLoop?
     private var listenTap: CFMachPort?
@@ -151,6 +155,7 @@ public final class InputMonitor: @unchecked Sendable {
         perform { [self] in
             recognizer.reset()
             recording = nil
+            revealed = false
             removeActiveTap()
             applyPendingConfigurationIfIdle()
         }
@@ -211,17 +216,28 @@ public final class InputMonitor: @unchecked Sendable {
                 let down = TriggerKeys.isDown(trigger, flags: event.flags)
                 if down && !triggerDown {
                     triggerDown = true
+                    // The press that starts a recording isn't a save press; one during a recording may be.
+                    let wasRecording = recording != nil
                     feed(.triggerDown(at: now), at: now)
+                    if wasRecording { recordSave(saveGesture?.triggerDown(), keycode: keycode, at: now) }
                 } else if !down && triggerDown {
                     triggerDown = false
                     lastRelease = now
                     feed(.triggerUp(at: now), at: now)
+                    recordSave(saveGesture?.triggerUp(), keycode: keycode, at: now)
                 }
             } else if let flag = Self.modifierFlags[keycode], event.flags.contains(flag) {
                 feed(.otherKeyDown(at: now, isEscape: false), at: now)
             }
         case .keyDown:
             let keycode = event.getIntegerValueField(.keyboardEventKeycode)
+            // A reveal that is due counts before the key does, as it does in the active tap.
+            deliver(recognizer.tick(now: now), at: now)
+            if ActiveTapPolicy.listenSkipsKeyDown(keycode: keycode, flags: event.flags, activeTapExists: activeTap != nil,
+                                                  mode: recording, triggerDown: triggerDown, revealed: revealed,
+                                                  trigger: trigger) {
+                break   // The active tap swallows it and sends the save.
+            }
             feed(.otherKeyDown(at: now, isEscape: keycode == ActiveTapPolicy.escape), at: now)
             let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
             if recording != nil, let kind = KeyClassifier.classify(keycode: UInt16(keycode), flags: event.flags,
@@ -258,8 +274,14 @@ public final class InputMonitor: @unchecked Sendable {
             return Unmanaged.passUnretained(event)
         }
         guard let mode = recording else { return Unmanaged.passUnretained(event) }
-        let decision = ActiveTapPolicy.decide(type: type, keycode: event.getIntegerValueField(.keyboardEventKeycode),
-                                              flags: event.flags, mode: mode, triggerDown: triggerDown, trigger: trigger)
+        let keycode = event.getIntegerValueField(.keyboardEventKeycode)
+        if type == .keyDown {
+            // The reveal is found by a 50 ms tick; a save key right after it must not slip through as typing.
+            let now = ProcessInfo.processInfo.systemUptime
+            deliver(recognizer.tick(now: now), at: now)
+        }
+        let decision = ActiveTapPolicy.decide(type: type, keycode: keycode, flags: event.flags, mode: mode,
+                                              triggerDown: triggerDown, revealed: revealed, trigger: trigger)
         switch decision {
         case .pass:
             return Unmanaged.passUnretained(event)
@@ -271,7 +293,23 @@ public final class InputMonitor: @unchecked Sendable {
             feed(.otherKeyDown(at: now, isEscape: true), at: now)
             updateTicking(now)
             return nil
+        case .consumeAsSave:
+            // Swallowed, repeats included: the recorded app never sees the key-down (spec §3.1). The
+            // recognizer still hears a key, so in hands-free this trigger press is no tap toward stopping.
+            let now = ProcessInfo.processInfo.systemUptime
+            feed(.otherKeyDown(at: now, isEscape: false), at: now)
+            let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+            recordSave(saveGesture?.saveKeyDown(isRepeat: isRepeat), keycode: keycode, at: now)
+            updateTicking(now)
+            return nil
         }
+    }
+
+    /// Hands a save event to the recording. Only the kind goes on: a save, never a key (spec §4.4).
+    private func recordSave(_ kind: InputEventKind?, keycode: Int64, at now: TimeInterval) {
+        guard let kind, recording != nil else { return }
+        if kind == .saveFrame { InputLog.write("save key swallowed: frame saved") }
+        delegate?.recorded(.key(kind, keycode: UInt16(keycode)), at: now)
     }
 
     private func tick() {
@@ -290,7 +328,7 @@ public final class InputMonitor: @unchecked Sendable {
             case .startHold: beginRecording(.hold)
             case .startHandsFree: beginRecording(.handsFree)
             case .stopHold, .stopHandsFree, .discardHold, .cancel: endRecording()
-            case .revealHold: break
+            case .revealHold: revealed = true
             }
             InputLog.write("gesture \(event)")
             if let delegate {
@@ -303,15 +341,20 @@ public final class InputMonitor: @unchecked Sendable {
     /// The active tap is created the moment a recording starts, so no click slips through in between.
     private func beginRecording(_ mode: RecordingMode) {
         recording = mode
+        revealed = false
+        saveGesture = nil
         guard AXIsProcessTrusted() else {
-            InputLog.write("no Accessibility: recording without click cleanup or trigger + Esc")
+            InputLog.write("no Accessibility: recording without click cleanup, trigger + Esc, or saving a frame")
             return
         }
         createActiveTap()
+        saveGesture = activeTap != nil ? SaveGesture(mode: mode) : nil
     }
 
     private func endRecording() {
         recording = nil
+        revealed = false
+        saveGesture = nil
         // Not inside the active tap's own callback.
         perform { [self] in
             if recording == nil { removeActiveTap() }
@@ -347,6 +390,7 @@ public final class InputMonitor: @unchecked Sendable {
     private func removeActiveTap() {
         if let watchdog { CFRunLoopTimerInvalidate(watchdog) }
         watchdog = nil
+        saveGesture = nil
         guard let activeTap else { return }
         CGEvent.tapEnable(tap: activeTap, enable: false)
         if let activeSource, let runLoop { CFRunLoopRemoveSource(runLoop, activeSource, .commonModes) }
