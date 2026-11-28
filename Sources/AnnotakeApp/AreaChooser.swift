@@ -223,11 +223,18 @@ final class AreaChooserPanel: NSPanel {
 /// sleep, and a locked or switched-away session cancel. There is no timeout: the overlay stays until one of those.
 @MainActor
 final class AreaChooserController {
-    /// What ends the choice without an area, and the center each is posted on.
+    /// The lock screen coming up. macOS has no AppKit notification for it: loginwindow announces it between
+    /// processes under this name.
+    nonisolated static let screenLocked = Notification.Name("com.apple.screenIsLocked")
+
+    /// What ends the choice without an area, and the center each is posted on: the displays changing, the Mac or
+    /// its displays going to sleep, a switch to another user, and the lock screen.
     static let cancelNotifications: [(center: NotificationCenter, name: Notification.Name)] = [
         (NotificationCenter.default, NSApplication.didChangeScreenParametersNotification),
         (NSWorkspace.shared.notificationCenter, NSWorkspace.willSleepNotification),
         (NSWorkspace.shared.notificationCenter, NSWorkspace.sessionDidResignActiveNotification),
+        (NSWorkspace.shared.notificationCenter, NSWorkspace.screensDidSleepNotification),
+        (DistributedNotificationCenter.default(), screenLocked),
     ]
 
     private var panel: AreaChooserPanel?
@@ -265,8 +272,12 @@ final class AreaChooserController {
         view?.onChosen = { _ in }
         view?.onCancel = {}
         view = nil
-        panel?.orderOut(nil)
-        panel = nil
+        guard let panel else { return }
+        self.panel = nil
+        panel.orderOut(nil)
+        // The crosshair was set from outside the active app, which may not reset it until the pointer moves, and
+        // the pointer is in the frames.
+        NSCursor.arrow.set()
     }
 
     /// Joins a view's outcome and the cancelling notifications to the two callbacks, each at most once and only

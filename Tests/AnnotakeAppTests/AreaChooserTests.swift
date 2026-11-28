@@ -301,14 +301,21 @@ struct AreaChooserTests {
         #expect(AreaChooserController.topLeftFrame(cocoa, primaryHeight: primary) == area)
     }
 
-    /// Sleep, a lock, and a display change end the choice. Each is observed where macOS posts it.
+    /// Sleep, a lock, and a display change end the choice. Each is observed where macOS posts it. A lock is two:
+    /// switching to another user resigns the session, and the lock screen is announced only between processes
+    /// (found in review; the plan named the first alone).
     @Test func sleepALockAndADisplayChangeCancel() {
         let names = AreaChooserController.cancelNotifications.map(\.name)
         #expect(names == [NSApplication.didChangeScreenParametersNotification, NSWorkspace.willSleepNotification,
-                          NSWorkspace.sessionDidResignActiveNotification])
-        #expect(AreaChooserController.cancelNotifications[0].center === NotificationCenter.default)
-        #expect(AreaChooserController.cancelNotifications[1].center === NSWorkspace.shared.notificationCenter)
-        #expect(AreaChooserController.cancelNotifications[2].center === NSWorkspace.shared.notificationCenter)
+                          NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.screensDidSleepNotification,
+                          Notification.Name("com.apple.screenIsLocked")])
+        let centers = AreaChooserController.cancelNotifications.map(\.center)
+        #expect(centers[0] === NotificationCenter.default)
+        for index in 1...3 {
+            #expect(centers[index] === NSWorkspace.shared.notificationCenter)
+        }
+        #expect(centers[4] === DistributedNotificationCenter.default())
+        #expect(AreaChooserController.screenLocked == Notification.Name("com.apple.screenIsLocked"))
     }
 
     /// The controller's own bookkeeping, with nothing on screen: a choice or a cancel is reported once, and nothing
@@ -328,7 +335,9 @@ struct AreaChooserTests {
         #expect(!controller.isChoosing)
     }
 
-    @Test(arguments: 0..<3)
+    /// The four that are posted inside this process. The lock screen's would go to every app on the Mac, so no test
+    /// posts it.
+    @Test(arguments: 0..<4)
     func eachNotificationCancelsOnce(index: Int) {
         let controller = AreaChooserController()
         let chooser = Chooser(Self.retina)
