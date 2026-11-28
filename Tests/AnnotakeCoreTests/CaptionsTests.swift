@@ -110,9 +110,21 @@ struct CaptionsTests {
         #expect(Captions.summary(for: pinned(actions: [.pressedReturn]), number: 2, total: 3) == "Pressed Return")
     }
 
-    @Test func pinnedFirstAndLastStayStartAndEnd() {
+    /// A saved frame that ends the recording says it was saved: "End" would hide that the save worked
+    /// (Checkpoint 6). The first frame stays "Start".
+    @Test func pinnedLastFrameReadsSavedManually() {
+        #expect(Captions.summary(for: pinned(), number: 3, total: 3) == "Saved manually")
+        #expect(Captions.line1(for: pinned(), number: 2, total: 2) == "2/2 · 0:03 · Saved manually")
+        #expect(Captions.summary(for: pinned(actions: [.pressedReturn]), number: 3, total: 3) == "Pressed Return")
+    }
+
+    @Test func pinnedFirstFrameStaysStart() {
         #expect(Captions.summary(for: pinned(), number: 1, total: 3) == "Start")
-        #expect(Captions.summary(for: pinned(), number: 3, total: 3) == "End")
+        #expect(Captions.summary(for: pinned(), number: 1, total: 1) == "Start")
+    }
+
+    @Test func unpinnedLastFrameStaysEnd() {
+        #expect(Captions.summary(for: frame(), number: 3, total: 3) == "End")
     }
 
     /// A frame the picker kept for another reason and a save then pinned.

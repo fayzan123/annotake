@@ -33,15 +33,16 @@ public enum Captions {
     /// A frame saved by hand that has no action of its own.
     public static let savedManually = "Saved manually"
 
-    /// The frame's actions joined with " → ", or Start / End / Saved manually / Screen changed when it
-    /// has none.
+    /// The frame's actions joined with " → ", or Start / Saved manually / End / Screen changed when it
+    /// has none. A saved frame that ends the recording says it was saved, since "End" would hide that the
+    /// save worked; the first frame is always Start.
     public static func summary(for frame: PickedFrame, number: Int, total: Int) -> String {
         if !frame.actions.isEmpty {
             return frame.actions.map(text(for:)).joined(separator: " → ")
         }
         if number == 1 { return "Start" }
-        if number == total { return "End" }
         if frame.pinned { return savedManually }
+        if number == total { return "End" }
         return "Screen changed"
     }
 
