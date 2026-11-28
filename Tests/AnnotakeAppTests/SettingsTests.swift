@@ -59,6 +59,60 @@ struct SettingsTests {
         }
     }
 
+    /// Settings as the build before Area wrote them (0.4.0), one per Record target.
+    static func stored(recordTarget: String) -> Data {
+        Data(("""
+        {"captionStrip":true,"clickMarkers":true,"compactFrames":false,"doubleTapWindow":0.3,"holdReveal":0.8,\
+        "holdThreshold":0.25,"launchAtLogin":true,"maxFrames":7,"recordTarget":
+        """ + recordTarget + """
+        ,"retention":"days30","saveLocation":"file:\\/\\/\\/Users\\/sam\\/Pictures\\/Annotake",\
+        "saveRawSessions":false,"sounds":true,"triggerKey":"rightCommand"}
+        """).utf8)
+    }
+
+    @Test func areaRoundTrips() throws {
+        withStore { store, suite in
+            var settings = store.settings
+            settings.recordTarget = .area
+            store.settings = settings
+
+            let reopened = SettingsStore(defaults: UserDefaults(suiteName: suite)!)
+            #expect(reopened.settings.recordTarget == .area)
+        }
+        // What the build before Area saved still loads, whichever target it held.
+        let earlier: [(String, Settings.RecordTarget)] = [
+            (#"{"cursorScreen":{}}"#, .cursorScreen),
+            (#"{"screen":{"displayUUID":"37D8832A-2D66-02CA-B9F7-8F30A301B230"}}"#,
+             .screen(displayUUID: "37D8832A-2D66-02CA-B9F7-8F30A301B230")),
+            (#"{"window":{"title":"Doc","windowID":42}}"#, .window(windowID: 42, title: "Doc")),
+        ]
+        for (json, target) in earlier {
+            try withStore { store, suite in
+                UserDefaults(suiteName: suite)!.set(Self.stored(recordTarget: json), forKey: SettingsStore.key)
+                var expected = Settings()
+                expected.maxFrames = 7
+                expected.saveLocation = URL(string: "file:///Users/sam/Pictures/Annotake")!
+                expected.recordTarget = target
+                #expect(store.settings == expected)
+                // And they're written back the same way, so going back a build loses nothing.
+                store.settings = store.settings
+                let written = try #require(UserDefaults(suiteName: suite)!.data(forKey: SettingsStore.key))
+                let object = try #require(try JSONSerialization.jsonObject(with: written) as? [String: Any])
+                let before = try #require(try JSONSerialization.jsonObject(with: Data(json.utf8)) as? NSDictionary)
+                #expect(object["recordTarget"] as? NSDictionary == before)
+            }
+        }
+    }
+
+    /// Area is stored like the other targets, as a keyed case.
+    @Test func areaIsStoredAsItsOwnCase() throws {
+        var settings = Settings()
+        settings.recordTarget = .area
+        let object = try #require(
+            try JSONSerialization.jsonObject(with: JSONEncoder().encode(settings)) as? [String: Any])
+        #expect(object["recordTarget"] as? NSDictionary == ["area": [String: Any]()] as NSDictionary)
+    }
+
     @Test func unreadableValueFallsBack() {
         withStore { store, suite in
             UserDefaults(suiteName: suite)!.set(Data("junk".utf8), forKey: SettingsStore.key)

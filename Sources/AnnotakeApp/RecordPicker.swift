@@ -50,19 +50,27 @@ final class RecordPickerModel: ObservableObject {
             case .cursorScreen: "cursor"
             case .screen(let uuid): "screen-\(uuid)"
             case .window(let id, _): "window-\(id)"
+            case .area: "area"
             }
         }
     }
 
     typealias ContentLoader = @MainActor () async throws -> (snapshot: ContentSnapshot, content: SCShareableContent)
 
-    @Published var screens: [Tile] = [RecordPickerModel.cursorTile]
+    @Published var screens: [Tile] = RecordPickerModel.screenTiles(displays: [])
     @Published var windows: [Tile] = []
     @Published var canCapture = true
     private let loader: ContentLoader?
     private let ownBundleID: String
 
     static let cursorTile = Tile(target: .cursorScreen, title: "Screen with the cursor")
+    /// Its picture is drawn by TileView: an area has nothing to take a thumbnail of until it's dragged.
+    static let areaTile = Tile(target: .area, title: "Area")
+
+    /// The first grid: the screen with the cursor, each screen, then Area.
+    static func screenTiles(displays: [Tile]) -> [Tile] {
+        [cursorTile] + displays + [areaTile]
+    }
 
     /// With no loader (UI snapshots), the tiles stay as set.
     init(loader: ContentLoader?, ownBundleID: String = SessionController.bundleID) {
@@ -84,9 +92,9 @@ final class RecordPickerModel: ObservableObject {
             return
         }
         canCapture = true
-        screens = [Self.cursorTile] + snapshot.displays.map {
+        screens = Self.screenTiles(displays: snapshot.displays.map {
             Tile(target: .screen(displayUUID: $0.uuid), title: $0.name)
-        }
+        })
         let pickable = WindowListFilter.pickable(snapshot.windows, ownBundleID: ownBundleID)
         windows = pickable.map { window in
             let pid = content.windows.first { $0.windowID == window.id }?.owningApplication?.processID
@@ -191,7 +199,7 @@ struct RecordTab: View {
                               granted: false, pane: PermissionPane.screenRecording)
             }
 
-            Text("If a chosen screen or window is gone, Annotake records the screen with the cursor.")
+            Text(SettingsText.recordNote(for: model.settings.recordTarget))
                 .font(.callout)
                 .foregroundStyle(.secondary)
 
@@ -235,6 +243,11 @@ private struct TileView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 6)).padding(4)
                 } else if case .cursorScreen = tile.target {
                     Image(systemName: "cursorarrow.rays").font(.system(size: 30)).foregroundStyle(.secondary)
+                } else if case .area = tile.target {
+                    // The rectangle a drag makes, drawn here: there's no area to show until one is dragged.
+                    RoundedRectangle(cornerRadius: 3)
+                        .stroke(Color.secondary, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                        .frame(width: 84, height: 48)
                 }
             }
             .frame(height: Self.thumbnailHeight)

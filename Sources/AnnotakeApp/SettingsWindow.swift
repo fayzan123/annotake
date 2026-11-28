@@ -30,7 +30,17 @@ enum SettingsText {
         case .cursorScreen: "Screen with the cursor"
         case .screen: "A specific screen"
         case .window(_, let title): title.isEmpty ? "A window" : "Window: \(title)"
+        case .area: "Area"
         }
+    }
+
+    /// The Record tab's line with Area chosen (area design §4.1, §4.3).
+    static let areaLine = "Drag the area each time you start a hands-free recording. A hold records the whole screen."
+    static let targetGoneLine = "If a chosen screen or window is gone, Annotake records the screen with the cursor."
+
+    /// The line under the Record tab's tiles. An area has no fallback to explain, so it says what Area does.
+    static func recordNote(for target: Settings.RecordTarget) -> String {
+        target == .area ? areaLine : targetGoneLine
     }
 
     /// The path with the home folder shown as ~.

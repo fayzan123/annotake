@@ -9,6 +9,9 @@ public struct Settings: Codable, Equatable, Sendable {
         case screen(displayUUID: String)
         /// Matched by ID only; the title is only for display in Settings.
         case window(windowID: UInt32, title: String)
+        /// A rectangle dragged at the start of each hands-free recording; a hold records the cursor's screen
+        /// (area design §4). Added last, so the other cases are stored as they always were.
+        case area
     }
 
     public enum Retention: String, Codable, Sendable, CaseIterable {

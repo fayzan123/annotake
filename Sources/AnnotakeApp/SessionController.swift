@@ -414,9 +414,11 @@ final class SessionController: InputMonitorDelegate {
         }
     }
 
-    private static func setting(_ target: Settings.RecordTarget) -> TargetResolver.Setting {
+    /// What the resolver looks for. Area isn't resolved here: a recording with an area carries its rectangle,
+    /// and one without, a hold, records the cursor's whole screen (area design §4.3).
+    static func setting(_ target: Settings.RecordTarget) -> TargetResolver.Setting {
         switch target {
-        case .cursorScreen: .cursorScreen
+        case .cursorScreen, .area: .cursorScreen
         case .screen(let uuid): .screen(uuid: uuid)
         case .window(let id, _): .window(id: CGWindowID(id))
         }

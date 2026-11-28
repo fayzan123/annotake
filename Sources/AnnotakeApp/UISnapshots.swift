@@ -82,6 +82,8 @@ enum UISnapshots {
         tab(RecordTab(model: model, picker: picker), as: "settings-record.png")
         model.update { $0.recordTarget = .window(windowID: 12, title: "Checkout — Safari") }
         tab(RecordTab(model: model, picker: picker), as: "settings-record-windows.png")
+        model.update { $0.recordTarget = .area }
+        tab(RecordTab(model: model, picker: picker), as: "settings-record-area.png")
         model.update { $0.recordTarget = .cursorScreen }
         tab(OutputTab(model: model), as: "settings-output.png")
         tab(PermissionsTab(status: {
@@ -163,11 +165,10 @@ enum UISnapshots {
     private static func samplePicker() -> RecordPickerModel {
         let picker = RecordPickerModel(loader: nil)
         let thumbnails = sampleThumbnails(count: 5)
-        picker.screens = [
-            RecordPickerModel.cursorTile,
+        picker.screens = RecordPickerModel.screenTiles(displays: [
             .init(target: .screen(displayUUID: "BUILT-IN"), title: "Built-in Retina Display", thumbnail: thumbnails[0]),
             .init(target: .screen(displayUUID: "E29W"), title: "E29w-20", thumbnail: thumbnails[1]),
-        ]
+        ])
         let apps: [(String, String, String)] = [
             ("Checkout — Safari", "/Applications/Safari.app", "Safari"),
             ("main.swift — annotake", "/System/Applications/TextEdit.app", "TextEdit"),

@@ -73,6 +73,49 @@ struct SettingsWindowTests {
         #expect(SettingsTab.permissions.restoringDefaults(of: Self.changed) == Self.changed)
     }
 
+    /// With Area chosen the Record tab says what it does, in place of the line about a missing screen or window.
+    @Test func areaTileShowsItsLine() {
+        #expect(SettingsText.areaLine
+            == "Drag the area each time you start a hands-free recording. A hold records the whole screen.")
+        #expect(SettingsText.recordNote(for: .area) == SettingsText.areaLine)
+        let fallback = "If a chosen screen or window is gone, Annotake records the screen with the cursor."
+        #expect(SettingsText.recordNote(for: .cursorScreen) == fallback)
+        #expect(SettingsText.recordNote(for: .screen(displayUUID: "A")) == fallback)
+        #expect(SettingsText.recordNote(for: .window(windowID: 7, title: "Doc")) == fallback)
+        #expect(SettingsText.target(.area) == "Area")
+
+        var settings = Settings()
+        settings.recordTarget = .area
+        #expect(!SettingsTab.record.isAtDefaults(settings))
+        #expect(SettingsTab.record.restoringDefaults(of: settings).recordTarget == .cursorScreen)
+    }
+
+    /// The tile is named Area, and sits after the screens: the last tile of the first grid, before the windows.
+    @MainActor @Test func theAreaTileFollowsTheScreens() {
+        #expect(RecordPickerModel.areaTile.title == "Area")
+        #expect(RecordPickerModel.areaTile.target == .area)
+        #expect(RecordPickerModel.areaTile.id == "area")
+        let picker = RecordPickerModel(loader: nil)
+        #expect(picker.screens.map(\.target) == [.cursorScreen, .area])
+        let displays = ["A", "B"].map { RecordPickerModel.Tile(target: .screen(displayUUID: $0), title: $0) }
+        #expect(RecordPickerModel.screenTiles(displays: displays).map(\.target)
+            == [.cursorScreen, .screen(displayUUID: "A"), .screen(displayUUID: "B"), .area])
+    }
+
+    /// The Record tab's line is the one the test pins.
+    @Test func theRecordTabShowsTheNoteForItsTarget() throws {
+        let lines = try PillTextTests.sourceLines("Sources/AnnotakeApp/RecordPicker.swift")
+        #expect(lines.contains { $0.contains("Text(SettingsText.recordNote(for: model.settings.recordTarget))") })
+    }
+
+    /// A hold records the cursor's whole screen even with Area chosen (area design §4.3).
+    @MainActor @Test func holdResolvesToTheCursorScreen() {
+        #expect(SessionController.setting(.area) == .cursorScreen)
+        #expect(SessionController.setting(.cursorScreen) == .cursorScreen)
+        #expect(SessionController.setting(.screen(displayUUID: "A")) == .screen(uuid: "A"))
+        #expect(SessionController.setting(.window(windowID: 7, title: "Doc")) == .window(id: 7))
+    }
+
     /// Each setting belongs to a tab, so restoring every tab gives the defaults.
     @Test func everySettingHasATab() {
         let restored = SettingsTab.allCases.reduce(Self.changed) { $1.restoringDefaults(of: $0) }
