@@ -119,6 +119,7 @@ struct FilmstripTile {
 
 /// The row of frames, drawn by hand. ✕ on hover removes a frame, which then dims and offers Restore;
 /// a frame can be dragged out on its own. A ring marks the current frame, which the keys move and remove.
+/// A small mark shows on a frame whose crop will change on close; cropping itself happens full screen.
 final class FilmstripStripView: NSView, NSDraggingSource {
     static let frameHeight: CGFloat = 200
     static let captionHeight: CGFloat = 22
@@ -180,6 +181,18 @@ final class FilmstripStripView: NSView, NSDraggingSource {
 
     func restoreRect(for rect: CGRect) -> CGRect {
         CGRect(x: rect.midX - 40, y: rect.midY - 13, width: 80, height: 26)
+    }
+
+    /// The crop mark: the top-left corner, away from the ✕.
+    func cropMarkRect(for rect: CGRect) -> CGRect {
+        CGRect(x: rect.minX + 6, y: rect.minY + 6, width: Self.closeSize, height: Self.closeSize)
+    }
+
+    /// A frame whose crop will change on close, a reset included, and that isn't being removed.
+    func showsCropMark(at position: Int) -> Bool {
+        guard tiles.indices.contains(position) else { return false }
+        let frameIndex = tiles[position].frameIndex
+        return selection.cropChanges[frameIndex] != nil && !selection.removed.contains(frameIndex)
     }
 
     private func tile(at point: CGPoint) -> Int? {
@@ -309,6 +322,7 @@ final class FilmstripStripView: NSView, NSDraggingSource {
             } else if hovered == position && selection.canRemove(tile.frameIndex) {
                 drawClose(in: closeRect(for: rect))
             }
+            if showsCropMark(at: position) { drawCropMark(in: cropMarkRect(for: rect)) }
             let style = NSMutableParagraphStyle()
             style.lineBreakMode = .byTruncatingTail
             (tile.caption as NSString).draw(
@@ -329,6 +343,25 @@ final class FilmstripStripView: NSView, NSDraggingSource {
                                  withAttributes: attributes)
     }
 
+    /// Two overlapping corners, the usual sign for a crop, on the accent colour.
+    private func drawCropMark(in rect: CGRect) {
+        NSColor.controlAccentColor.setFill()
+        NSBezierPath(ovalIn: rect).fill()
+        let box = rect.insetBy(dx: 6.5, dy: 6.5)
+        let corners = NSBezierPath()
+        corners.move(to: CGPoint(x: box.minX + 2, y: box.minY - 1.5))
+        corners.line(to: CGPoint(x: box.minX + 2, y: box.maxY - 2))
+        corners.line(to: CGPoint(x: box.maxX + 1.5, y: box.maxY - 2))
+        corners.move(to: CGPoint(x: box.minX - 1.5, y: box.minY + 2))
+        corners.line(to: CGPoint(x: box.maxX - 2, y: box.minY + 2))
+        corners.line(to: CGPoint(x: box.maxX - 2, y: box.maxY + 1.5))
+        corners.lineWidth = 1.5
+        corners.lineCapStyle = .round
+        corners.lineJoinStyle = .miter
+        NSColor.white.setStroke()
+        corners.stroke()
+    }
+
     private func drawClose(in rect: CGRect) {
         NSColor(white: 0.1, alpha: 0.85).setFill()
         NSBezierPath(ovalIn: rect).fill()
@@ -345,8 +378,8 @@ final class FilmstripStripView: NSView, NSDraggingSource {
     }
 }
 
-/// The filmstrip's content: a header with the capture's name, how many frames will be removed, and a ✕, then the
-/// scrolling strip.
+/// The filmstrip's content: a header with the capture's name, how many frames will be removed and cropped, and
+/// a ✕, then the scrolling strip.
 final class FilmstripView: NSView {
     static let padding: CGFloat = 16
     static let headerHeight: CGFloat = 28
@@ -355,8 +388,8 @@ final class FilmstripView: NSView {
     static let height = padding * 2 + headerHeight + FilmstripStripView.frameHeight + FilmstripStripView.captionHeight
         + scrollerHeight
     static let background = NSColor(white: 0.1, alpha: 0.96)
-    static let hint = "Click a frame or press Space to see it full screen · ← → pick a frame · ⌫ removes or restores · "
-        + "Return applies · drag a frame out on its own"
+    static let hint = "Click a frame or press Space to see it full screen and crop it · ← → pick a frame · "
+        + "⌫ removes or restores · Return applies · drag a frame out on its own"
 
     let strip = FilmstripStripView(frame: .zero)
     let scrollView = FilmstripScrollView(frame: .zero)
@@ -366,10 +399,11 @@ final class FilmstripView: NSView {
 
     var onClose: () -> Void = {}
 
-    /// The title, then how many frames will be removed, e.g. `… · 20 frames · 3 to remove`.
+    /// The title, then how many frames will be removed and cropped, e.g. `… · 20 frames · 3 to remove · 2 to crop`.
     var heading: String {
-        let count = strip.selection.removed.count
-        return count == 0 ? title : "\(title) · \(count) to remove"
+        let removed = strip.selection.removed.count, crops = strip.selection.cropCount
+        return ([title] + (removed > 0 ? ["\(removed) to remove"] : []) + (crops > 0 ? ["\(crops) to crop"] : []))
+            .joined(separator: " · ")
     }
 
     override init(frame: NSRect) {
@@ -462,7 +496,7 @@ final class FilmstripScrollView: NSScrollView {
 }
 
 /// A panel that can become key without activating the app, so keys reach it. Return and Esc close it, which
-/// applies the removals.
+/// applies the removals and crops.
 final class FilmstripPanel: NSPanel {
     var onClose: () -> Void = {}
 
@@ -482,8 +516,8 @@ final class FilmstripPanel: NSPanel {
     }
 }
 
-/// One filmstrip at a time (spec §3.4), above the card column. Closing it with removals trims the
-/// capture in the background, then refreshes its card.
+/// One filmstrip at a time (spec §3.4), above the card column. Closing it with removals or crop changes edits
+/// the capture in the background, in one staged re-render, then refreshes its card.
 @MainActor
 final class FilmstripController: NSObject, NSWindowDelegate {
     static let maxWidth: CGFloat = 1200
@@ -499,9 +533,9 @@ final class FilmstripController: NSObject, NSWindowDelegate {
     private var capture: FinishedCapture?
     private var cardID: Int?
     private var closing = false
-    /// A trim started: its card shows "Saving…" until `onTrimmed`.
+    /// An edit started, removals or crops: its card shows "Saving…" until `onTrimmed`.
     var onTrimStarted: (Int) -> Void = { _ in }
-    /// A trim finished, or failed and left the capture as it was; its card shows the frames.
+    /// An edit finished, or failed and left the capture as it was; its card shows the frames.
     var onTrimmed: (FinishedCapture, Int) -> Void = { _, _ in }
 
     var openCardID: Int? { panel == nil ? nil : cardID }
@@ -534,7 +568,11 @@ final class FilmstripController: NSObject, NSWindowDelegate {
         panel.onClose = { [weak self] in self?.close() }
         panel.setFrame(frame, display: true)
         panel.makeKeyAndOrderFront(nil)
+        adopt(view, panel: panel, capture: capture, cardID: cardID)
+    }
 
+    /// Takes a filmstrip as the open one. `open` shows its panel first; a test hands one over unshown.
+    func adopt(_ view: FilmstripView, panel: FilmstripPanel, capture: FinishedCapture, cardID: Int) {
         self.panel = panel
         self.view = view
         self.capture = capture
@@ -646,6 +684,8 @@ final class FilmstripController: NSObject, NSWindowDelegate {
         closing = true
         defer { closing = false }
         let removed = view.strip.selection.removed
+        // A removed frame's crop goes with it.
+        let crops = view.strip.selection.cropChanges.filter { !removed.contains($0.key) }
         if let viewer {
             viewer.delegate = nil
             viewer.orderOut(nil)
@@ -656,20 +696,21 @@ final class FilmstripController: NSObject, NSWindowDelegate {
         self.panel = nil
         self.view = nil
         self.capture = nil
-        guard !removed.isEmpty else { return }
+        guard !removed.isEmpty || !crops.isEmpty else { return }
         let folder = capture.folder
-        log("filmstrip: removing \(removed.count) frame(s)")
+        log("filmstrip: removing \(removed.count) frame(s), changing \(crops.count) crop(s)")
         onTrimStarted(cardID)
         Task { [weak self] in
-            let trimmed = await Task.detached {
-                Result { try CaptureExporter.remove(frameIndices: removed, from: folder) }
+            // Removals and crops in one staged re-render.
+            let edited = await Task.detached {
+                Result { try CaptureExporter.edit(removing: removed, crops: crops, in: folder) }
             }.value
-            switch trimmed {
-            case .success(let trimmed):
-                self?.onTrimmed(trimmed, cardID)
+            switch edited {
+            case .success(let edited):
+                self?.onTrimmed(edited, cardID)
             case .failure(let error):
-                log("filmstrip trim failed: \(error)")
-                // The re-renders are staged first, so a failed trim leaves the capture as it was.
+                log("filmstrip edit failed: \(error)")
+                // The re-renders are staged first, so a failed edit leaves the capture as it was.
                 self?.onTrimmed(capture, cardID)
             }
         }

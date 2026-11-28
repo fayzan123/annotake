@@ -16,6 +16,9 @@ enum UISnapshots {
               to: directory, as: "pill-hold.png")
         write(pill(PillText.recording(mode: .handsFree, elapsed: 12, frames: 5, maxFrames: 20, trigger: .rightCommand)),
               to: directory, as: "pill-handsfree.png")
+        write(pill(PillText.recording(mode: .hold, elapsed: 4, frames: 4, maxFrames: 20, trigger: .rightCommand,
+                                      justSaved: true)),
+              to: directory, as: "pill-saved.png")
         write(pill(PillText.message(.screenRecordingNeeded), button: PillButton.openSettings.title),
               to: directory, as: "pill-message.png")
 
@@ -30,6 +33,7 @@ enum UISnapshots {
         write(filmstrip, to: directory, as: "filmstrip.png")
         write(frameViewer(filmstrip.strip, position: 2), to: directory, as: "frame-viewer.png")
         write(frameViewer(filmstrip.strip, position: 1), to: directory, as: "frame-viewer-removed.png")
+        renderCrops(to: directory)
         write(menuBarIcon(), to: directory, as: "menubar.png")
 
         var problems: [String] = []
@@ -222,6 +226,49 @@ enum UISnapshots {
         return view
     }
 
+    /// Cropping (spec §3.4): a drag in progress, a crop at rest with its buttons, one that reaches the bottom of the
+    /// frame, and the filmstrip with a crop mark. The drags are real mouse events, so the views draw what a person
+    /// would see.
+    @MainActor
+    private static func renderCrops(to directory: URL) {
+        func mouse(_ type: NSEvent.EventType, _ view: NSView, at point: CGPoint) {
+            guard let event = NSEvent.mouseEvent(with: type, location: view.convert(point, to: nil), modifierFlags: [],
+                                                 timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0,
+                                                 clickCount: 1, pressure: 1) else { return }
+            switch type {
+            case .leftMouseDown: view.mouseDown(with: event)
+            case .leftMouseDragged: view.mouseDragged(with: event)
+            default: view.mouseUp(with: event)
+            }
+        }
+        /// A point on the frame, by fractions of its screen area.
+        func spot(_ viewer: FrameViewerView, _ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            let area = viewer.cropMapping?.screenRect ?? viewer.imageRect
+            return CGPoint(x: area.minX + x * area.width, y: area.minY + y * area.height)
+        }
+
+        let dragging = filmstrip()
+        guard let drag = frameViewer(dragging.strip, position: 2) as? FrameViewerView else { return }
+        mouse(.leftMouseDown, drag, at: spot(drag, 0.08, 0.14))
+        mouse(.leftMouseDragged, drag, at: spot(drag, 0.6, 0.7))
+        write(drag, to: directory, as: "frame-viewer-crop-drag.png")
+
+        let cropped = filmstrip()
+        guard let rest = frameViewer(cropped.strip, position: 2) as? FrameViewerView else { return }
+        mouse(.leftMouseDown, rest, at: spot(rest, 0.08, 0.14))
+        mouse(.leftMouseDragged, rest, at: spot(rest, 0.6, 0.7))
+        mouse(.leftMouseUp, rest, at: spot(rest, 0.6, 0.7))
+        write(rest, to: directory, as: "frame-viewer-crop.png")
+        write(cropped, to: directory, as: "filmstrip-crop.png")
+
+        let low = filmstrip()
+        guard let bottom = frameViewer(low.strip, position: 0) as? FrameViewerView else { return }
+        mouse(.leftMouseDown, bottom, at: spot(bottom, 0.3, 0.35))
+        mouse(.leftMouseDragged, bottom, at: spot(bottom, 0.95, 1.2))
+        mouse(.leftMouseUp, bottom, at: spot(bottom, 0.95, 1.2))
+        write(bottom, to: directory, as: "frame-viewer-crop-bottom.png")
+    }
+
     /// Four frames: the first current, the second removed, the third hovered.
     @MainActor
     private static func filmstrip() -> FilmstripView {
@@ -234,8 +281,11 @@ enum UISnapshots {
             var frame = pair.0
             frame.actions = position < 3 ? [.pressedReturn] : []
             let caption = "\(position + 1)/\(frames.count) · \(Captions.timestamp(frame.time)) · \(captions[position])"
+            // The mock screenshots are 416 × 315 with a 34 pt caption strip; as frames, four pixels to the point.
             return FilmstripTile(frameIndex: frame.frameIndex, url: capture.folder, caption: caption, image: pair.1,
-                                 aspect: pair.1.size.width / pair.1.size.height)
+                                 aspect: pair.1.size.width / pair.1.size.height,
+                                 renderedSize: CGSize(width: 1664, height: 1260), stripHeight: 136,
+                                 frameSize: CGSize(width: 1664, height: 1124))
         }
         view.strip.selection = FilmstripSelection(frameIndices: frames.map(\.frameIndex))
         view.strip.selection.toggle(frames[1].frameIndex)

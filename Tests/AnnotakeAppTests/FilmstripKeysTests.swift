@@ -1,6 +1,9 @@
 import AppKit
 @testable import AnnotakeApp
+import AnnotakeCore
+import AnnotakeExport
 import Carbon.HIToolbox
+import Foundation
 import Testing
 
 @MainActor
@@ -146,5 +149,147 @@ struct FilmstripKeysTests {
         panel.onClose = { closed += 1 }
         press(key, on: view.strip)
         #expect(closed == 1)
+    }
+
+    // MARK: - Crops (spec §3.4)
+
+    static let rect = PixelRect(x: 400, y: 200, width: 500, height: 300)
+
+    @Test func headerCountsCrops() {
+        let view = filmstrip(frames: 20)
+        view.title = "2026-10-11 at 09.30.00 · 20 frames"
+        view.strip.selection.setCrop(Self.rect, for: 4)
+        view.strip.selection.setCrop(Self.rect, for: 5)
+        #expect(view.heading == "2026-10-11 at 09.30.00 · 20 frames · 2 to crop")
+        for index in [1, 2, 3] { view.strip.selection.toggle(index) }
+        #expect(view.heading == "2026-10-11 at 09.30.00 · 20 frames · 3 to remove · 2 to crop")
+        view.strip.selection.resetCrop(4)
+        view.strip.selection.resetCrop(5)
+        #expect(view.heading == "2026-10-11 at 09.30.00 · 20 frames · 3 to remove")
+    }
+
+    @Test func aTileWithACropChangeIsMarked() {
+        let strip = filmstrip().strip
+        #expect((0..<10).allSatisfy { !strip.showsCropMark(at: $0) })
+        strip.selection.setCrop(Self.rect, for: 3)
+        #expect((0..<10).map { strip.showsCropMark(at: $0) } == [false, false, true] + Array(repeating: false, count: 7))
+        // In the corner away from the ✕, and on the frame.
+        let tile = strip.tileRects()[2]
+        let mark = strip.cropMarkRect(for: tile)
+        #expect(tile.contains(mark))
+        #expect(!mark.intersects(strip.closeRect(for: tile)))
+        // A removed frame shows Restore, not the mark.
+        strip.selection.toggle(3)
+        #expect(!strip.showsCropMark(at: 2))
+    }
+
+    @Test func aPendingResetIsMarkedToo() {
+        let view = filmstrip()
+        view.strip.selection = FilmstripSelection(frameIndices: Array(1...10), savedCrops: [2: Self.rect])
+        #expect(!view.strip.showsCropMark(at: 1))   // a crop the capture already has is no change
+        view.strip.selection.resetCrop(2)
+        #expect(view.strip.showsCropMark(at: 1))
+        #expect(view.heading == "2026-10-11 at 09.30.00 · 10 frames · 1 to crop")
+    }
+
+    @Test func theHintSaysWhereToCrop() {
+        #expect(FilmstripView.hint.hasPrefix("Click a frame or press Space to see it full screen and crop it · "))
+    }
+
+    // MARK: - Closing applies the edits
+
+    /// A filmstrip for a real capture in a temp folder, adopted by a controller without showing its panel.
+    private func openFilmstrip(_ capture: FinishedCapture) -> (FilmstripController, FilmstripView) {
+        let view = FilmstripView(frame: CGRect(x: 0, y: 0, width: 800, height: FilmstripView.height))
+        FilmstripController.configure(view, capture: capture)
+        let controller = FilmstripController()
+        controller.adopt(view, panel: FilmstripController.makePanel(view, frame: view.frame), capture: capture, cardID: 7)
+        return (controller, view)
+    }
+
+    /// Closes the filmstrip and waits for the capture its edit leaves.
+    private func closeAndWait(_ controller: FilmstripController) async -> (capture: FinishedCapture, cardID: Int) {
+        await withCheckedContinuation { continuation in
+            controller.onTrimmed = { capture, id in continuation.resume(returning: (capture, id)) }
+            controller.close()
+        }
+    }
+
+    /// Review focus: crops and removals in one close. The folder ends as CaptureExporter.edit leaves it.
+    @Test func closingAppliesCropsAndRemovalsTogether() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "annotake-filmstrip-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let capture = try CropEditingTests.capture(frameIndices: [0, 1, 2, 5], in: root)
+        let (controller, view) = openFilmstrip(capture)
+        var saving: [Int] = []
+        controller.onTrimStarted = { saving.append($0) }
+        #expect(controller.openCardID == 7)
+
+        view.strip.selection.toggle(1)
+        view.strip.selection.setCrop(Self.rect, for: 2)
+        let (edited, cardID) = await closeAndWait(controller)
+
+        #expect(saving == [7])   // the card shows "Saving…" meanwhile, as for removals
+        #expect(cardID == 7)
+        #expect(controller.openCardID == nil)
+        #expect(edited.manifest.result.frames.map(\.frameIndex) == [0, 2, 5])
+        #expect(edited.manifest.crops == [2: Self.rect])
+        #expect(edited.manifest.removed.map(\.frameIndex) == [1])
+        let pngs = try FileManager.default.contentsOfDirectory(atPath: capture.folder.path).filter { $0.hasSuffix(".png") }.sorted()
+        #expect(pngs == ["01_0m00s.png", "02_0m02s.png", "03_0m05s.png"])
+        #expect(try edited.frameURLs.map { try PNGFile.read($0).width } == [1000, 500, 1000])
+        #expect(FileManager.default.fileExists(atPath: capture.folder.appending(path: ".raw/removed/frame-000001.png").path))
+        #expect(try CaptureExporter.load(capture.folder) == edited)
+    }
+
+    @Test func closingWithOnlyACropAppliesIt() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "annotake-filmstrip-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let capture = try CropEditingTests.capture(frameIndices: [0, 1, 2], in: root)
+        let (controller, view) = openFilmstrip(capture)
+        view.strip.selection.setCrop(Self.rect, for: 0)
+        view.strip.selection.applyCropToAll(from: 0)
+        view.strip.selection.resetCrop(2)
+        let (edited, _) = await closeAndWait(controller)
+        #expect(edited.manifest.crops == [0: Self.rect, 1: Self.rect])
+        #expect(try edited.frameURLs.map { try PNGFile.read($0).width } == [500, 500, 1000])
+
+        // Reopened, the crops are the capture's own: resetting one and closing puts that frame back.
+        let (again, reopened) = openFilmstrip(edited)
+        #expect(reopened.strip.selection.cropCount == 0)
+        #expect(reopened.strip.tiles[0].renderedCrop == Self.rect)
+        reopened.strip.selection.resetCrop(0)
+        let (reset, _) = await closeAndWait(again)
+        #expect(reset.manifest.crops == [1: Self.rect])
+        #expect(try reset.frameURLs.map { try PNGFile.read($0).width } == [1000, 500, 1000])
+    }
+
+    @Test func closingWithNothingChangedLeavesTheCaptureAlone() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "annotake-filmstrip-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let capture = try CropEditingTests.capture(frameIndices: [0, 1, 2], in: root)
+        let (controller, view) = openFilmstrip(capture)
+        var saving = 0, trimmed = 0
+        controller.onTrimStarted = { _ in saving += 1 }
+        controller.onTrimmed = { _, _ in trimmed += 1 }
+        // A crop set and then reset is no change.
+        view.strip.selection.setCrop(Self.rect, for: 1)
+        view.strip.selection.resetCrop(1)
+        controller.close()
+        #expect(saving == 0 && trimmed == 0)
+        #expect(controller.openCardID == nil)
+    }
+
+    /// A failed edit leaves the capture as it was, and the card gets it back.
+    @Test func aFailedEditGivesTheCardItsCaptureBack() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "annotake-filmstrip-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let capture = try CropEditingTests.capture(frameIndices: [0, 1, 2], in: root)
+        let (controller, view) = openFilmstrip(capture)
+        try FileManager.default.removeItem(at: capture.rawFrameURL(frameIndex: 2))
+        view.strip.selection.setCrop(Self.rect, for: 1)
+        let (after, _) = await closeAndWait(controller)
+        #expect(after == capture)
+        #expect(try CaptureExporter.load(capture.folder) == capture)
     }
 }

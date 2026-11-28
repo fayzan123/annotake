@@ -75,6 +75,7 @@ Right ⌘ out of the box. Settings can switch it to Right ⌥ or fn.
 For something quick, **hold Right ⌘**, click, and let go. **Right ⌘ + Esc** cancels.
 **Right ⌘ + Space** saves the frame on screen while recording (needs Accessibility), for a moment Annotake wouldn't keep by itself, like a tooltip.
 Click the card to review it first: ← → flips through the frames, ⌫ removes one, and Return applies.
+Full screen, drag across a frame to crop it: A gives every frame the same crop, and R resets one.
 
 ## What you get
 
