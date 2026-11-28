@@ -45,7 +45,9 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     struct Actions {
         var fixPermissions: () -> Void
         var startStop: () -> Void
-        var isRecording: () -> Bool
+        /// A recording is under way, or its area is being chosen: the item reads Stop Recording, and choosing it
+        /// stops the one and cancels the other.
+        var isBusy: () -> Bool
         var openFolder: () -> Void
         var settings: () -> Void
         var sendFeedback: () -> Void
@@ -88,7 +90,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         targets = []
         let recent = actions.recentCaptures()
         let items = MenuModel.items(missingPermission: Permissions.status().anyMissing,
-                                    recording: actions.isRecording(), recentTitles: recent.map(\.title))
+                                    recording: actions.isBusy(), recentTitles: recent.map(\.title))
         for entry in items {
             switch entry {
             case .fixPermissions:

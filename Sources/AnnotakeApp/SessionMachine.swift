@@ -33,6 +33,9 @@ struct SessionMachine {
         case engineFailed(StartFailure)
         case streamEnded
         case exported(captureID: Int, success: Bool)
+        /// The area chooser: a rectangle was dragged, or the choice ended without one (Esc in the overlay, sleep,
+        /// a lock, a display change). The rectangle itself stays with SessionController.
+        case areaChosen, areaCancelled
     }
 
     enum Effect: Equatable {
@@ -42,10 +45,15 @@ struct SessionMachine {
         case showCard(captureID: Int), completeCard(captureID: Int), failCard(captureID: Int)
         /// InputMonitor.recordingEnded(): the recording ended without a gesture.
         case resetGestures
+        /// The overlay a hands-free recording's area is dragged on (area design §4.2), and its removal.
+        case chooseArea, dismissAreaChooser
     }
 
     enum State: Equatable {
         case idle
+        /// A hands-free start with Area chosen: the overlay is up and nothing is recording, so there is no sound,
+        /// pill, or timer yet. The recognizer already counts a hands-free recording as under way.
+        case choosingArea
         case recording(RecordingMode, revealed: Bool, startedAt: TimeInterval)
 
         /// A recording, revealed or not.
@@ -56,6 +64,8 @@ struct SessionMachine {
     }
 
     var sounds: Bool
+    /// Record is set to Area: a hands-free start asks for the area first. A hold never does.
+    private(set) var asksForArea = false
     private(set) var state = State.idle
     private var nextCaptureID = 1
     /// A fallback note that arrived before a hold's pill appeared.
@@ -65,11 +75,15 @@ struct SessionMachine {
         self.sounds = sounds
     }
 
-    /// SessionController calls this before each input, with the Sounds setting. It takes it only while idle, so a
-    /// change never touches a hold or a recording under way.
-    mutating func prepare(sounds: Bool) {
+    /// The area is being chosen, or a recording is under way: the menu reads Stop Recording.
+    var isBusy: Bool { state != .idle }
+
+    /// SessionController calls this before each input, with the Sounds setting and whether Record is set to Area.
+    /// It takes them only while idle, so a change never touches a hold, a choice of area, or a recording under way.
+    mutating func prepare(sounds: Bool, asksForArea: Bool) {
         guard state == .idle else { return }
         self.sounds = sounds
+        self.asksForArea = asksForArea
     }
 
     /// The effects, in the order they should run. Input that doesn't apply in the current state gives [].
@@ -80,6 +94,8 @@ struct SessionMachine {
         switch state {
         case .idle:
             return startIfAsked(by: input, at: now)
+        case .choosingArea:
+            return whileChoosingArea(input, at: now)
         case let .recording(mode, revealed, startedAt):
             return whileRecording(input, mode: mode, revealed: revealed, startedAt: startedAt, at: now)
         }
@@ -93,8 +109,34 @@ struct SessionMachine {
             state = .recording(.hold, revealed: false, startedAt: now)
             return [.startEngine(.hold)]
         case .gesture(.startHandsFree), .menuStart:
+            guard !asksForArea else {
+                state = .choosingArea
+                return [.chooseArea]
+            }
             state = .recording(.handsFree, revealed: true, startedAt: now)
             return [.startEngine(.handsFree), .showPill(.handsFree)] + startSound
+        default:
+            return []
+        }
+    }
+
+    /// Nothing is recording yet, so a cancel has no engine to discard and no pill to hide. The recording, its
+    /// minimum, and its 5-minute limit all count from the area's arrival.
+    private mutating func whileChoosingArea(_ input: Input, at now: TimeInterval) -> [Effect] {
+        switch input {
+        case .areaChosen:
+            state = .recording(.handsFree, revealed: true, startedAt: now)
+            return [.dismissAreaChooser, .startEngine(.handsFree), .showPill(.handsFree)] + startSound
+        case .gesture(.stopHandsFree), .gesture(.cancel):
+            // The recognizer ended its hands-free state as it sent these.
+            state = .idle
+            return [.dismissAreaChooser]
+        case .areaCancelled, .menuStop:
+            state = .idle
+            return [.dismissAreaChooser, .resetGestures]
+        case .engineFailed(let failure):
+            state = .idle
+            return [.dismissAreaChooser, .showMessage(Self.message(for: failure)), .resetGestures]
         default:
             return []
         }

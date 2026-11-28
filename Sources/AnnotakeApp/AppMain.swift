@@ -167,7 +167,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let statusMenu = StatusMenu(actions: .init(
             fixPermissions: { [weak self] in self?.onboarding?.show(fixingPermissions: true) },
             startStop: { [weak controller] in controller?.toggleFromMenu() },
-            isRecording: { [weak controller] in controller?.isRecording ?? false },
+            isBusy: { [weak controller] in controller?.isBusy ?? false },
             openFolder: { [weak controller] in
                 guard let folder = controller?.settingsStore.settings.saveLocation else { return }
                 try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

@@ -71,8 +71,8 @@ final class SessionController: InputMonitorDelegate {
         machine = SessionMachine(sounds: settingsStore.settings.sounds)
     }
 
-    /// The menu offers Stop Recording while this is true.
-    var isRecording: Bool { machine.state.isRecording }
+    /// The menu offers Stop Recording while this is true: a recording, or the choice of its area.
+    var isBusy: Bool { machine.isBusy }
 
     /// The Sounds setting, live.
     func setSounds(_ sounds: Bool) {
@@ -93,19 +93,22 @@ final class SessionController: InputMonitorDelegate {
 
     // MARK: - Inputs
 
-    /// The menu's Start/Stop Recording: a hands-free recording. It goes by `isRecording`, as the menu's title does.
+    /// The menu's Start/Stop Recording: a hands-free recording. It goes by `isBusy`, as the menu's title does. While
+    /// the area is being chosen the recognizer counts a hands-free recording as under way too, so a double-tap or
+    /// trigger + Esc cancels the choice.
     func toggleFromMenu() {
-        if isRecording {
+        if isBusy {
             handle(.menuStop)
         } else {
             handle(.menuStart)
-            if isRecording { inputMonitor?.handsFreeStartedElsewhere() }
+            if isBusy { inputMonitor?.handsFreeStartedElsewhere() }
         }
     }
 
     func handle(_ input: SessionMachine.Input, at time: TimeInterval = ProcessInfo.processInfo.systemUptime) {
-        // Taken only while idle: a Sounds change applies to what starts next, never a hold or a recording.
-        machine.prepare(sounds: settingsStore.settings.sounds)
+        // Taken only while idle: a change applies to what starts next, never a hold or a recording.
+        let settings = settingsStore.settings
+        machine.prepare(sounds: settings.sounds, asksForArea: false)
         for effect in machine.handle(input, at: time) {
             run(effect, at: time)
         }
@@ -160,6 +163,9 @@ final class SessionController: InputMonitorDelegate {
             captures[id] = nil
         case .resetGestures:
             inputMonitor?.recordingEnded()
+        case .chooseArea, .dismissAreaChooser:
+            // The chooser arrives with its own commit; until then the machine is never asked for an area.
+            break
         }
     }
 
