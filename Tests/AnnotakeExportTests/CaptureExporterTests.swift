@@ -312,4 +312,63 @@ struct CaptureExporterTests {
         #expect(edited.manifest.result.frames.map(\.pinned) == [false, true, false])
         #expect(try CaptureExporter.load(finished.folder).manifest.result.frames[1].pinned)
     }
+    // MARK: - Sizing floors (area design §4.5)
+
+    static let floored = RenderOptions(captionStrip: true, clickMarkers: true, sizingFloors: true)
+
+    /// Captures made before area recording have no `sizingFloors` key, and a screen or window capture is still
+    /// written without one, so its manifest is what the build before wrote.
+    @Test func manifestWithoutSizingFloorsLoads() throws {
+        let root = ExportFixtures.temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let finished = try finishLargeFrames(in: CaptureStore(root: root))
+        let json = try String(contentsOf: finished.folder.appending(path: ".raw/capture.json"), encoding: .utf8)
+        #expect(!json.contains("sizingFloors"))
+        #expect(try CaptureExporter.load(finished.folder).manifest.render
+            == RenderOptions(captionStrip: true, clickMarkers: true, sizingFloors: false))
+
+        let stored = Data(#"{"captionStrip":true,"clickMarkers":false}"#.utf8)
+        let options = try JSONDecoder().decode(RenderOptions.self, from: stored)
+        #expect(options == RenderOptions(captionStrip: true, clickMarkers: false))
+        #expect(!options.sizingFloors)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        #expect(try encoder.encode(options) == stored)
+        #expect(try encoder.encode(RenderOptions(captionStrip: true, clickMarkers: false, sizingFloors: true))
+            == Data(#"{"captionStrip":true,"clickMarkers":false,"sizingFloors":true}"#.utf8))
+        #expect(try JSONDecoder().decode(RenderOptions.self, from: encoder.encode(Self.floored)) == Self.floored)
+    }
+
+    /// An area capture's manifest keeps the flag, so a re-render after a filmstrip removal has the floors still on.
+    @Test func sizingFloorsSurviveARemoval() throws {
+        let root = ExportFixtures.temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = CaptureStore(root: root)
+        let pending = try store.begin()
+        try ExportFixtures.writeLargeRawFrames([0, 1, 2, 5], into: pending)
+        let finished = try CaptureExporter.finish(
+            pending, in: store, result: ExportFixtures.result(frameIndices: [0, 1, 2, 5], candidateCount: 4),
+            name: name, target: "Area: 1000 × 600 on Test Display", created: created, options: Self.floored)
+        // 1000 px wide, under the caption's floor: the strip is sized for 1024 px, not for the frame.
+        let flooredStrip = CaptionLayout.stripHeight(lineCount1: 1, width: 1000, sizingWidth: 1024)
+        #expect(flooredStrip == 70)
+        #expect(flooredStrip > CaptionLayout.stripHeight(lineCount1: 1, width: 1000))
+        #expect(try finished.frameURLs.map { try PNGFile.read($0).height } == [670, 670, 670, 670])
+        #expect(finished.manifest.render == Self.floored)
+        let json = try String(contentsOf: finished.folder.appending(path: ".raw/capture.json"), encoding: .utf8)
+        #expect(json.contains(#""sizingFloors" : true"#))
+
+        let trimmed = try CaptureExporter.remove(frameIndices: [1], from: finished.folder)
+
+        #expect(trimmed.manifest.render == Self.floored)
+        #expect(try trimmed.frameURLs.map { try PNGFile.read($0).height } == [670, 670, 670])
+        #expect(try CaptureExporter.load(finished.folder) == trimmed)
+        #expect(try CaptureExporter.load(finished.folder).manifest.render.sizingFloors)
+
+        // A crop and its reset keep them too.
+        let cropped = try CaptureExporter.edit(removing: [], crops: [2: rect], in: finished.folder)
+        #expect(cropped.manifest.render == Self.floored)
+        let reset = try CaptureExporter.edit(removing: [], crops: [2: nil], in: finished.folder)
+        #expect(try reset.frameURLs.map { try PNGFile.read($0).height } == [670, 670, 670])
+    }
 }

@@ -1,15 +1,39 @@
 import AnnotakeCore
 import Foundation
 
-/// Whether rendered frames get the caption strip and click markers. Stored with the capture, so a
-/// re-render after a filmstrip trim matches the original.
+/// Whether rendered frames get the caption strip and click markers, and how those are sized. Stored with
+/// the capture, so a re-render after a filmstrip trim matches the original.
 public struct RenderOptions: Codable, Equatable, Sendable {
     public var captionStrip: Bool
     public var clickMarkers: Bool
+    /// Every frame gets the crop's minimum caption and marker sizes (CropRules), cropped or not. Area
+    /// recordings set it: their frames can be as narrow as a crop (area design §4.5). Written only when
+    /// true, and missing from captures made before it, so a screen or window capture's manifest is what
+    /// it always was.
+    public var sizingFloors: Bool
 
-    public init(captionStrip: Bool, clickMarkers: Bool) {
+    public init(captionStrip: Bool, clickMarkers: Bool, sizingFloors: Bool = false) {
         self.captionStrip = captionStrip
         self.clickMarkers = clickMarkers
+        self.sizingFloors = sizingFloors
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case captionStrip, clickMarkers, sizingFloors
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        captionStrip = try container.decode(Bool.self, forKey: .captionStrip)
+        clickMarkers = try container.decode(Bool.self, forKey: .clickMarkers)
+        sizingFloors = try container.decodeIfPresent(Bool.self, forKey: .sizingFloors) ?? false
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(captionStrip, forKey: .captionStrip)
+        try container.encode(clickMarkers, forKey: .clickMarkers)
+        if sizingFloors { try container.encode(sizingFloors, forKey: .sizingFloors) }
     }
 }
 

@@ -229,6 +229,105 @@ struct FrameRendererTests {
         #expect(image.height - 300 > CaptionLayout.stripHeight(lineCount1: lines, width: 400))
     }
 
+    // MARK: - Floors for a whole capture (area design §4.5)
+
+    let floored = RenderOptions(captionStrip: true, clickMarkers: true, sizingFloors: true)
+
+    /// An area recording's frames are as narrow as a crop, so they get the crop's floors without one: line 1 at
+    /// 16 px, the size for a 1024 px frame, and markers at 12 px, the size for a 960 px one.
+    @Test func sizingFloorsGiveAnUncroppedNarrowFrameReadableText() {
+        let frame = grayFrame(width: 800, height: 400)
+        let click = [PixelPoint(x: 400, y: 200)]
+        let image = FrameRenderer.render(frame: frame, line1: caption, line2: "Safari", clickPoints: click, options: floored)
+        let lines = CaptionLayout.wrap(caption, width: 800, sizingWidth: 1024).count
+        #expect(image.width == 800)
+        #expect(image.height == 400 + CaptionLayout.stripHeight(lineCount1: lines, width: 800, sizingWidth: 1024))
+        #expect(image.height - 400 == 70)
+        #expect(CaptionLayout.metrics(forWidth: 1024).fontSize1 == 16)
+        #expect(FrameRenderer.stripHeight(line1: caption, width: 800, options: floored, cropped: false) == 70)
+        // The ring is 12 px from the click: red there, where a 10 px marker's white halo would be.
+        let pixels = Pixels(image)
+        let ring = pixels[412, 200]
+        #expect(ring.r > 200 && ring.g < 110 && ring.b < 110)
+        #expect(isClose(pixels[400, 200], 128, 128, 128))
+    }
+
+    /// Screen and window recordings never set the flag, and render as they always have.
+    @Test func withoutSizingFloorsTheRenderIsTodays() {
+        let frame = grayFrame(width: 800, height: 400)
+        let click = [PixelPoint(x: 400, y: 200)]
+        let plain = FrameRenderer.render(frame: frame, line1: caption, line2: "Safari", clickPoints: click, options: both)
+        let explicit = FrameRenderer.render(frame: frame, line1: caption, line2: "Safari", clickPoints: click,
+                                            options: RenderOptions(captionStrip: true, clickMarkers: true, sizingFloors: false))
+        #expect(Pixels(explicit).bytes == Pixels(plain).bytes)
+        #expect(!both.sizingFloors)
+        // Sized from its own width: 12.5 px text, and a 10 px marker whose ring is red at 10 px and white at 12.
+        #expect(plain.height == 400 + CaptionLayout.stripHeight(lineCount1: 1, width: 800))
+        #expect(plain.height - 400 == 54)
+        #expect(FrameRenderer.stripHeight(line1: caption, width: 800, options: both, cropped: false) == 54)
+        let pixels = Pixels(plain)
+        let ring = pixels[410, 200], halo = pixels[412, 200]
+        #expect(ring.r > 200 && ring.g < 110 && ring.b < 110)
+        #expect(halo.r > 200 && halo.g > 200 && halo.b > 200)
+    }
+
+    /// At 1024 px and wider the floors don't bind: the frame is its own size's render.
+    @Test func sizingFloorsLeaveAWideFrameAlone() {
+        let frame = markedFrame()
+        let clicks = [PixelPoint(x: 500, y: 300), PixelPoint(x: 900, y: 500)]
+        let with = FrameRenderer.render(frame: frame, line1: caption, line2: "Safari", clickPoints: clicks, options: floored)
+        let without = FrameRenderer.render(frame: frame, line1: caption, line2: "Safari", clickPoints: clicks, options: both)
+        #expect(Pixels(with).bytes == Pixels(without).bytes)
+        #expect(FrameRenderer.stripHeight(line1: caption, width: 1920, options: floored, cropped: false) == 129)
+    }
+
+    /// Between the two floors, 960 and 1024, only the caption's binds.
+    @Test func betweenTheFloorsOnlyTheCaptionChanges() {
+        let frame = grayFrame(width: 1000, height: 500)
+        let with = FrameRenderer.render(frame: frame, line1: caption, line2: "Safari", clickPoints: [], options: floored)
+        let without = FrameRenderer.render(frame: frame, line1: caption, line2: "Safari", clickPoints: [], options: both)
+        #expect(with.height == 500 + 70)
+        #expect(without.height == 500 + CaptionLayout.stripHeight(lineCount1: 1, width: 1000))
+        let markers = RenderOptions(captionStrip: false, clickMarkers: true, sizingFloors: true)
+        let click = [PixelPoint(x: 500, y: 250)]
+        #expect(Pixels(FrameRenderer.render(frame: frame, line1: "", line2: "", clickPoints: click, options: markers)).bytes
+            == Pixels(FrameRenderer.render(frame: frame, line1: "", line2: "", clickPoints: click, options: markersOnly)).bytes)
+    }
+
+    /// A crop of a floored capture renders as a crop of any capture does: the floors were already on.
+    @Test func aCropOfAFlooredCaptureIsAnyCrop() {
+        let frame = markedFrame()
+        let with = FrameRenderer.render(frame: frame, line1: caption, line2: "Safari",
+                                        clickPoints: [PixelPoint(x: 500, y: 300)], options: floored, crop: crop)
+        let without = FrameRenderer.render(frame: frame, line1: caption, line2: "Safari",
+                                           clickPoints: [PixelPoint(x: 500, y: 300)], options: both, crop: crop)
+        #expect(Pixels(with).bytes == Pixels(without).bytes)
+        #expect(FrameRenderer.usableCrop(crop, frameWidth: 1920, frameHeight: 1080, options: floored)
+            == FrameRenderer.usableCrop(crop, frameWidth: 1920, frameHeight: 1080, options: both))
+    }
+
+    /// With the strip and the markers off, the floors have nothing to size.
+    @Test func sizingFloorsWithNothingToDraw() {
+        let frame = grayFrame(width: 800, height: 400)
+        let bare = RenderOptions(captionStrip: false, clickMarkers: false, sizingFloors: true)
+        let image = FrameRenderer.render(frame: frame, line1: caption, line2: "Safari",
+                                         clickPoints: [PixelPoint(x: 400, y: 200)], options: bare)
+        #expect(image.height == 400)
+        #expect(FrameRenderer.stripHeight(line1: caption, width: 800, options: bare, cropped: false) == 0)
+        #expect(Pixels(image).bytes == Pixels(frame).bytes)
+    }
+
+    /// The tallest floored strip under the narrowest area, with a caption that wraps to three lines: 112 px, the
+    /// room output sizing leaves (RecordingPipeline.outputSize with floors).
+    @Test func theTallestFlooredStripIsWhatSizingReserves() {
+        let image = FrameRenderer.render(frame: grayFrame(width: 568, height: 1888),
+                                         line1: CaptionLayoutTests.tenLongActions, line2: "Safari", clickPoints: [],
+                                         options: floored)
+        #expect(image.height == 1888 + 112)
+        #expect(CropRules.stripReserve(forWidth: 568) == 112)
+        #expect(CaptionLayout.maxStripHeight(forWidth: CropRules.captionSizingFloor) == 112)
+    }
+
     @Test func longCaptionsStayInBudget() {
         let image = FrameRenderer.render(frame: grayFrame(width: 1920, height: 1246),
                                          line1: CaptionLayoutTests.tenLongActions,

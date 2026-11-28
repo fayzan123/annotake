@@ -76,10 +76,11 @@ public enum FrameRenderer {
     }
 
     /// The caption strip's height for this frame, as `render` draws it. `width` is the rendered width:
-    /// the crop's for a cropped frame.
+    /// the crop's for a cropped frame. The text has its floor when the frame is cropped or the capture's
+    /// options turn the floors on.
     public static func stripHeight(line1: String, width: Int, options: RenderOptions, cropped: Bool) -> Int {
         guard options.captionStrip else { return 0 }
-        let sizing = cropped ? max(width, CropRules.captionSizingFloor) : nil
+        let sizing = cropped || options.sizingFloors ? max(width, CropRules.captionSizingFloor) : nil
         return CaptionLayout.stripHeight(lineCount1: CaptionLayout.wrap(line1, width: width, sizingWidth: sizing).count,
                                          width: width, sizingWidth: sizing)
     }
@@ -88,15 +89,18 @@ public enum FrameRenderer {
     ///
     /// With a crop (raw-frame pixels), the frame is cut to it first, and the strip and markers are drawn on
     /// what's left: click points shift by the crop's origin, and the caption and markers have a minimum
-    /// size. Without one, the frame renders exactly as it always has.
+    /// size. Without one, the frame renders exactly as it always has, unless the capture's options turn
+    /// the same minimum sizes on for every frame (`sizingFloors`).
     public static func render(frame: CGImage, line1: String, line2: String, clickPoints: [PixelPoint],
                               options: RenderOptions, crop: PixelRect? = nil) -> CGImage {
         guard let crop,
               let usable = usableCrop(crop, frameWidth: frame.width, frameHeight: frame.height, options: options),
               let cut = frame.cropping(to: CGRect(x: usable.x, y: usable.y, width: usable.width, height: usable.height))
         else {
+            let floors = options.sizingFloors
             return draw(frame: frame, line1: line1, line2: line2, clickPoints: clickPoints, options: options,
-                        captionSizing: nil, markerSizing: nil)
+                        captionSizing: floors ? max(frame.width, CropRules.captionSizingFloor) : nil,
+                        markerSizing: floors ? max(frame.width, CropRules.markerSizingFloor) : nil)
         }
         let shifted = clickPoints.map { PixelPoint(x: $0.x - Double(usable.x), y: $0.y - Double(usable.y)) }
         return draw(frame: cut, line1: line1, line2: line2, clickPoints: shifted, options: options,
