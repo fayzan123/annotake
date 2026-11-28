@@ -3,17 +3,68 @@ import AnnotakeCore
 import AnnotakeExport
 import Carbon.HIToolbox
 
-/// Which frames the filmstrip will remove on close, and the current frame, which the keys act on (spec §3.4).
-/// The last frame can't be removed.
+/// Which frames the filmstrip will remove on close, which it will crop, and the current frame, which the
+/// keys act on (spec §3.4). The last frame can't be removed. Nothing is final until the filmstrip closes.
 struct FilmstripSelection {
     private let frameIndices: [Int]
+    /// The crops the capture has now, by frame index.
+    private let savedCrops: [Int: PixelRect]
     private(set) var removed: Set<Int> = []
+    /// The crops to change on close, by frame index: a new crop, or nil to reset the frame to full size.
+    /// What `CaptureExporter.edit` takes. It never holds a frame whose crop would stay as it is.
+    private(set) var cropChanges: [Int: PixelRect?] = [:]
     /// The current frame's position in the strip.
     private(set) var current = 0
 
-    init(frameIndices: [Int]) {
+    init(frameIndices: [Int], savedCrops: [Int: PixelRect] = [:]) {
         self.frameIndices = frameIndices
+        self.savedCrops = savedCrops
     }
+
+    /// The current frame's index, or nil with no frames.
+    var currentFrameIndex: Int? {
+        frameIndices.indices.contains(current) ? frameIndices[current] : nil
+    }
+
+    // MARK: Crops
+
+    /// The crop the frame will have after close: the pending change, else the one it has.
+    func crop(for frameIndex: Int) -> PixelRect? {
+        if let change = cropChanges[frameIndex] { return change }
+        return savedCrops[frameIndex]
+    }
+
+    /// The frame has a crop now, and close will reset it to full size.
+    func isResetPending(_ frameIndex: Int) -> Bool {
+        if case .some(.none) = cropChanges[frameIndex] { return true }
+        return false
+    }
+
+    /// Frames whose crop will change on close. A frame that is being removed isn't counted.
+    var cropCount: Int {
+        cropChanges.keys.filter { !removed.contains($0) }.count
+    }
+
+    mutating func setCrop(_ crop: PixelRect, for frameIndex: Int) {
+        guard frameIndices.contains(frameIndex) else { return }
+        cropChanges[frameIndex] = savedCrops[frameIndex] == crop ? nil : .some(crop)
+    }
+
+    /// Puts the frame back to full size: a pending crop is dropped, and a saved one is reset on close.
+    mutating func resetCrop(_ frameIndex: Int) {
+        guard frameIndices.contains(frameIndex) else { return }
+        cropChanges[frameIndex] = savedCrops[frameIndex] == nil ? nil : .some(nil)
+    }
+
+    /// Gives every frame this frame's crop. Does nothing when it has none.
+    mutating func applyCropToAll(from frameIndex: Int) {
+        guard let crop = crop(for: frameIndex) else { return }
+        for index in frameIndices {
+            setCrop(crop, for: index)
+        }
+    }
+
+    // MARK: Removals
 
     /// False when it's the last frame not removed.
     func canRemove(_ frameIndex: Int) -> Bool {
@@ -54,6 +105,16 @@ struct FilmstripTile {
     let image: NSImage?
     /// Width ÷ height of the rendered frame.
     let aspect: CGFloat
+    // What CropMapping needs to turn a drag on this frame into raw-frame pixels. Zero when unknown, and
+    // then the frame can't be cropped.
+    /// The rendered PNG's size in pixels.
+    var renderedSize = CGSize.zero
+    /// The caption strip's height in those pixels.
+    var stripHeight = 0
+    /// The raw frame's size in pixels.
+    var frameSize = CGSize.zero
+    /// The crop the PNG was rendered with, as the renderer applied it.
+    var renderedCrop: PixelRect?
 }
 
 /// The row of frames, drawn by hand. ✕ on hover removes a frame, which then dims and offers Restore;
@@ -534,19 +595,43 @@ final class FilmstripController: NSObject, NSWindowDelegate {
         panel?.makeKeyAndOrderFront(nil)
     }
 
-    /// Loads the capture's frames and captions into the view.
+    /// Loads the capture's frames, captions, and crops into the view.
     static func configure(_ view: FilmstripView, capture: FinishedCapture) {
         let frames = capture.manifest.result.frames
+        let manifest = capture.manifest
         view.title = RecentCaptures.title(for: capture)
+        // Every raw frame of a capture has the stream's size, so the first one that can be read gives it.
+        let rawSize = frames.lazy.compactMap { pixelSize(capture.rawFrameURL(frameIndex: $0.frameIndex)) }.first
         view.strip.tiles = zip(frames, capture.frameURLs).enumerated().map { position, pair in
             let (frame, url) = pair
             let image = thumbnail(url)
             let aspect = image.map { $0.size.width / max($0.size.height, 1) } ?? 1.32
-            return FilmstripTile(frameIndex: frame.frameIndex, url: url,
-                                 caption: Captions.line1(for: frame, number: position + 1, total: frames.count),
-                                 image: image, aspect: aspect)
+            let caption = Captions.line1(for: frame, number: position + 1, total: frames.count)
+            var tile = FilmstripTile(frameIndex: frame.frameIndex, url: url, caption: caption, image: image, aspect: aspect)
+            guard let rendered = pixelSize(url) else { return tile }
+            tile.renderedSize = rendered
+            if let rawSize, let crop = manifest.crops[frame.frameIndex] {
+                tile.renderedCrop = FrameRenderer.usableCrop(crop, frameWidth: Int(rawSize.width),
+                                                             frameHeight: Int(rawSize.height), options: manifest.render)
+            }
+            tile.stripHeight = FrameRenderer.stripHeight(line1: caption, width: Int(rendered.width), options: manifest.render,
+                                                         cropped: tile.renderedCrop != nil)
+            // Without its raw frame, an uncropped frame's size is still the PNG's less the strip.
+            tile.frameSize = rawSize ?? (manifest.crops[frame.frameIndex] == nil
+                ? CGSize(width: rendered.width, height: rendered.height - CGFloat(tile.stripHeight)) : .zero)
+            return tile
         }
-        view.strip.selection = FilmstripSelection(frameIndices: frames.map(\.frameIndex))
+        view.strip.selection = FilmstripSelection(frameIndices: frames.map(\.frameIndex), savedCrops: manifest.crops)
+    }
+
+    /// A PNG's size in pixels, from its header.
+    static func pixelSize(_ url: URL) -> CGSize? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int, width > 0, height > 0
+        else { return nil }
+        return CGSize(width: width, height: height)
     }
 
     func windowDidResignKey(_ notification: Notification) {

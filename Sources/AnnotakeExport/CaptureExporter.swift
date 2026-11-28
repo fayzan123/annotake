@@ -16,6 +16,11 @@ public struct FinishedCapture: Sendable, Equatable {
     public var frameURLs: [URL] {
         CaptureExporter.fileNames(for: manifest.result).map { folder.appending(path: $0) }
     }
+
+    /// A frame's raw PNG, whole and without its caption: what a re-render draws from.
+    public func rawFrameURL(frameIndex: Int) -> URL {
+        folder.appending(path: CaptureStore.rawFolderName).appending(path: CaptureStore.rawFrameName(frameIndex: frameIndex))
+    }
 }
 
 /// Turns picked frames into a finished capture folder, and applies the filmstrip's removals and crops
