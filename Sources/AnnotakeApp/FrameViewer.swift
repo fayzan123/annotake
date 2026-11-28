@@ -190,6 +190,9 @@ final class FrameViewerView: NSView {
 
     override func keyDown(with event: NSEvent) {
         if strip.handleFrameKey(event) {
+            // A drag belongs to the frame it began on: flipping or removing the frame drops it.
+            downPoint = nil
+            dragPoint = nil
             frameChanged()
             return
         }

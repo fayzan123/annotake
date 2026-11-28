@@ -122,4 +122,18 @@ struct RawSessionTests {
         try RawSessionIO.write(session, to: directory)
         #expect(try RawSessionIO.read(from: directory) == session)
     }
+
+    /// A build from before saves can't read the reason `manual`, so it can't open a capture that holds a saved
+    /// frame: its Recent Captures skips it. Every other capture this build writes still opens there, which is why
+    /// `pinned` is written only when true and the reasons older builds know keep their names.
+    @Test func onlyASavedFrameCarriesAReasonOlderBuildsDoNotKnow() throws {
+        let known = ["start", "beforeAction", "click", "commit", "switchApp", "typing", "scroll", "visual", "stop"]
+        for reason in known {
+            #expect(KeepReason(rawValue: reason) != nil)
+        }
+        #expect(KeepReason.manual.rawValue == "manual")
+        let result = SessionReplayer.run(Scenes.clickFlow()).result
+        let json = try #require(String(data: JSONEncoder().encode(result), encoding: .utf8))
+        #expect(!json.contains("manual") && !json.contains("pinned"))
+    }
 }

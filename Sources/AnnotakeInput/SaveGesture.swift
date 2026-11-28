@@ -26,6 +26,39 @@ public enum SaveKey: Sendable {
     }
 }
 
+/// Remembers the save key while it is held down. The recorded app never saw the swallowed key-down, so it
+/// must not get that press's repeats either, even after the trigger comes up, when the policy would pass a
+/// plain Space. Pure; InputMonitor keeps one for as long as the active tap exists.
+public struct SaveKeyLatch: Sendable {
+    private var keycode: Int64?
+
+    public init() {}
+
+    /// A fresh press of this key was swallowed as a save.
+    public mutating func saved(keycode: Int64) {
+        self.keycode = keycode
+    }
+
+    /// Whether this key-down is a repeat of the swallowed press.
+    public func isRepeatOfSave(keycode: Int64, isRepeat: Bool) -> Bool {
+        isRepeat && keycode == self.keycode
+    }
+
+    /// Whether to swallow this key-down as a repeat of the swallowed press. Any fresh key-down ends that
+    /// press's repeats, so it lets go.
+    public mutating func swallows(keycode: Int64, isRepeat: Bool) -> Bool {
+        if !isRepeat {
+            self.keycode = nil
+            return false
+        }
+        return keycode == self.keycode
+    }
+
+    public mutating func reset() {
+        keycode = nil
+    }
+}
+
 /// Which save events a recording's key presses produce. Pure; InputMonitor owns one per recording, and
 /// only while the active tap exists, since a save key that can't be swallowed saves nothing.
 public struct SaveGesture: Sendable {

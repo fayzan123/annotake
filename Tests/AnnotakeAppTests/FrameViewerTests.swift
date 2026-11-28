@@ -504,4 +504,25 @@ struct FrameViewerTests {
         #expect(FrameViewerView.resetTitle == "Reset")
         #expect(FrameViewerView.resetsOnClose == "crop resets on close")
     }
+
+    /// A drag belongs to the frame it began on: flipping or removing the frame mid-drag drops it.
+    @Test func flippingFramesMidDragDropsTheDrag() {
+        let (filmstrip, viewer) = cropViewer()
+        mouse(.leftMouseDown, viewer, at: onFrame(viewer, 100, 100))
+        mouse(.leftMouseDragged, viewer, at: onFrame(viewer, 400, 300))
+        #expect(viewer.selectionRect != nil)
+        press(kVK_RightArrow, on: viewer)
+        #expect(viewer.selectionRect == nil)
+        mouse(.leftMouseDragged, viewer, at: onFrame(viewer, 500, 350))
+        mouse(.leftMouseUp, viewer, at: onFrame(viewer, 600, 400))
+        #expect(filmstrip.strip.selection.cropChanges.isEmpty)
+        #expect(filmstrip.strip.selection.current == 1)
+
+        mouse(.leftMouseDown, viewer, at: onFrame(viewer, 100, 100))
+        mouse(.leftMouseDragged, viewer, at: onFrame(viewer, 400, 300))
+        press(kVK_Delete, on: viewer)
+        mouse(.leftMouseUp, viewer, at: onFrame(viewer, 600, 400))
+        #expect(filmstrip.strip.selection.cropChanges.isEmpty)
+        #expect(filmstrip.strip.selection.removed == [2])
+    }
 }

@@ -98,6 +98,11 @@ public final class InputMonitor: @unchecked Sendable {
     private var revealed = false
     /// Set only while the active tap exists: without it the save key can't be swallowed, so nothing saves.
     private var saveGesture: SaveGesture?
+    /// The save key while it is held down, so its repeats stay swallowed once the trigger is up.
+    private var saveLatch = SaveKeyLatch()
+    /// What the active tap decided for the latest key-down it saw, by the event's timestamp, so the listen
+    /// tap judges the same event the same way.
+    private var activeKeyDown: (timestamp: CGEventTimestamp, decision: ActiveTapPolicy.Decision)?
     private var thread: Thread?
     private var runLoop: CFRunLoop?
     private var listenTap: CFMachPort?
@@ -231,15 +236,17 @@ public final class InputMonitor: @unchecked Sendable {
             }
         case .keyDown:
             let keycode = event.getIntegerValueField(.keyboardEventKeycode)
+            let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
             // A reveal that is due counts before the key does, as it does in the active tap.
             deliver(recognizer.tick(now: now), at: now)
-            if ActiveTapPolicy.listenSkipsKeyDown(keycode: keycode, flags: event.flags, activeTapExists: activeTap != nil,
-                                                  mode: recording, triggerDown: triggerDown, revealed: revealed,
-                                                  trigger: trigger) {
+            let judged = activeKeyDown.flatMap { $0.timestamp == event.timestamp ? $0.decision : nil }
+            if (activeTap != nil && saveLatch.isRepeatOfSave(keycode: keycode, isRepeat: isRepeat))
+                || ActiveTapPolicy.listenSkipsKeyDown(keycode: keycode, flags: event.flags, activeTapExists: activeTap != nil,
+                                                      mode: recording, triggerDown: triggerDown, revealed: revealed,
+                                                      trigger: trigger, activeDecision: judged) {
                 break   // The active tap swallows it and sends the save.
             }
             feed(.otherKeyDown(at: now, isEscape: keycode == ActiveTapPolicy.escape), at: now)
-            let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
             if recording != nil, let kind = KeyClassifier.classify(keycode: UInt16(keycode), flags: event.flags,
                                                                    isRepeat: isRepeat, layout: layout) {
                 delegate?.recorded(.key(kind, keycode: UInt16(keycode)), at: now)
@@ -273,8 +280,14 @@ public final class InputMonitor: @unchecked Sendable {
             InputLog.write("active tap was disabled; re-enabled")
             return Unmanaged.passUnretained(event)
         }
-        guard let mode = recording else { return Unmanaged.passUnretained(event) }
         let keycode = event.getIntegerValueField(.keyboardEventKeycode)
+        let isRepeat = type == .keyDown && event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+        // A save key still held down: the app never saw its key-down, so it gets none of its repeats, whether
+        // or not the trigger is still down or the recording still runs.
+        if type == .keyDown, saveLatch.swallows(keycode: keycode, isRepeat: isRepeat) {
+            return nil
+        }
+        guard let mode = recording else { return Unmanaged.passUnretained(event) }
         if type == .keyDown {
             // The reveal is found by a 50 ms tick; a save key right after it must not slip through as typing.
             let now = ProcessInfo.processInfo.systemUptime
@@ -282,6 +295,7 @@ public final class InputMonitor: @unchecked Sendable {
         }
         let decision = ActiveTapPolicy.decide(type: type, keycode: keycode, flags: event.flags, mode: mode,
                                               triggerDown: triggerDown, revealed: revealed, trigger: trigger)
+        if type == .keyDown { activeKeyDown = (event.timestamp, decision) }
         switch decision {
         case .pass:
             return Unmanaged.passUnretained(event)
@@ -298,7 +312,7 @@ public final class InputMonitor: @unchecked Sendable {
             // recognizer still hears a key, so in hands-free this trigger press is no tap toward stopping.
             let now = ProcessInfo.processInfo.systemUptime
             feed(.otherKeyDown(at: now, isEscape: false), at: now)
-            let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+            if !isRepeat { saveLatch.saved(keycode: keycode) }
             recordSave(saveGesture?.saveKeyDown(isRepeat: isRepeat), keycode: keycode, at: now)
             updateTicking(now)
             return nil
@@ -391,6 +405,8 @@ public final class InputMonitor: @unchecked Sendable {
         if let watchdog { CFRunLoopTimerInvalidate(watchdog) }
         watchdog = nil
         saveGesture = nil
+        saveLatch.reset()
+        activeKeyDown = nil
         guard let activeTap else { return }
         CGEvent.tapEnable(tap: activeTap, enable: false)
         if let activeSource, let runLoop { CFRunLoopRemoveSource(runLoop, activeSource, .commonModes) }

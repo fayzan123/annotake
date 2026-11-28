@@ -31,7 +31,8 @@ public struct CaptureManifest: Codable, Equatable, Sendable {
     public var removed: [PickedFrame]
     /// Crops by frame index, in raw-frame pixels (spec §3.4). The raw frames stay whole; a re-render
     /// applies these. Written only when there are any, and missing from captures made before crops, so the
-    /// version is unchanged and an older build can still open a capture.
+    /// version is unchanged and an older build can still open a cropped capture. (One with a frame saved by
+    /// hand it can't: it doesn't know the keep reason `manual`.)
     public var crops: [Int: PixelRect]
 
     public init(name: String, target: String, created: Date, render: RenderOptions, result: PickResult,

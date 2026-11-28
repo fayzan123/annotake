@@ -42,9 +42,14 @@ public enum ActiveTapPolicy {
     /// Whether the listen tap leaves a key-down alone because the active tap swallows it as a save, so
     /// the key is never also classified as typing. Without the active tap nothing swallows the key:
     /// it reaches the app, and it is typing.
+    /// - Parameter activeDecision: what the active tap decided for this very event, when it has seen it.
+    ///   The listen tap then goes by that: its own reading comes a moment later, and a hold's reveal can
+    ///   fall in between.
     public static func listenSkipsKeyDown(keycode: Int64, flags: CGEventFlags, activeTapExists: Bool,
                                           mode: RecordingMode?, triggerDown: Bool, revealed: Bool,
-                                          trigger: TriggerKey, saveKey: SaveKey = .current) -> Bool {
+                                          trigger: TriggerKey, saveKey: SaveKey = .current,
+                                          activeDecision: Decision? = nil) -> Bool {
+        if let activeDecision { return activeDecision == .consumeAsSave }
         guard activeTapExists, let mode else { return false }
         return decide(type: .keyDown, keycode: keycode, flags: flags, mode: mode, triggerDown: triggerDown,
                       revealed: revealed, trigger: trigger, saveKey: saveKey) == .consumeAsSave

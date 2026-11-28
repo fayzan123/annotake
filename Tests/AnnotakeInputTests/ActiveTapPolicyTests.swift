@@ -107,6 +107,22 @@ struct ActiveTapPolicyTests {
         #expect(decision == .consumeAsSave)
     }
 
+    /// When the active tap has already judged this very event, the listen tap goes by that, not by its own
+    /// reading a moment later: a reveal that falls between the two callbacks can't make them disagree.
+    @Test func listenTapFollowsWhatTheActiveTapDecided() {
+        func skips(revealed: Bool, activeDecision: ActiveTapPolicy.Decision?) -> Bool {
+            ActiveTapPolicy.listenSkipsKeyDown(keycode: Self.space, flags: [], activeTapExists: true, mode: .hold,
+                                               triggerDown: true, revealed: revealed, trigger: .rightCommand,
+                                               saveKey: .space, activeDecision: activeDecision)
+        }
+        // The active tap passed the key just before the reveal: it reached the app, so it is typing.
+        #expect(!skips(revealed: true, activeDecision: .pass))
+        #expect(skips(revealed: false, activeDecision: .consumeAsSave))
+        // Not judged by the active tap: the listen tap's own reading.
+        #expect(skips(revealed: true, activeDecision: nil))
+        #expect(!skips(revealed: false, activeDecision: nil))
+    }
+
     /// The listen tap leaves a save key-down alone: the active tap handles it, and it is never typing.
     @Test func listenTapSkipsOnlyWhatTheActiveTapSwallowsAsASave() {
         func skips(keycode: Int64, activeTapExists: Bool = true, mode: RecordingMode? = .hold, triggerDown: Bool = true,
