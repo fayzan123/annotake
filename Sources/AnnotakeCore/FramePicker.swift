@@ -112,6 +112,8 @@ public struct FramePicker: Sendable {
         case .titleChanged(let window):
             context.window = window
             return []
+        case .saveArmed, .saveFrame, .saveDisarmed:
+            return []
         }
     }
 
@@ -207,7 +209,7 @@ public struct FramePicker: Sendable {
         case .click, .commit: 3
         case .typing: 2
         case .scroll: 1
-        case .visual, .start, .beforeAction, .stop: 0
+        case .visual, .start, .beforeAction, .stop, .manual: 0
         }
     }
 
@@ -215,7 +217,7 @@ public struct FramePicker: Sendable {
     private static func hasLowBar(_ reason: KeepReason) -> Bool {
         switch reason {
         case .click, .commit, .switchApp, .typing: true
-        case .start, .beforeAction, .scroll, .visual, .stop: false
+        case .start, .beforeAction, .scroll, .visual, .stop, .manual: false
         }
     }
 

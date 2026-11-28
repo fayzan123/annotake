@@ -229,6 +229,8 @@ public struct LiveSession: Sendable {
                 out.append(.persist(frameIndex: frameIndex, reason: picker.keptFrames.last!.reason, at: time))
             case .discard(let frameIndices):
                 out.append(.discard(frameIndices: frameIndices, at: time))
+            case .saved:
+                break
             }
         }
     }

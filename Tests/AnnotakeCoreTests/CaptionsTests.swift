@@ -94,4 +94,30 @@ struct CaptionsTests {
         let picked = frame(actions: [click(save, at: first), .typed(field: nil), click(nil, at: second)])
         #expect(picked.clickPoints == [first, second])
     }
+
+    // MARK: - Frames saved by hand
+
+    func pinned(actions: [StepAction] = []) -> PickedFrame {
+        PickedFrame(frameIndex: 4, time: 3, context: chrome, actions: actions, reason: .manual, pinned: true)
+    }
+
+    @Test func pinnedFrameWithoutActionsReadsSavedManually() {
+        #expect(Captions.summary(for: pinned(), number: 2, total: 3) == "Saved manually")
+        #expect(Captions.line1(for: pinned(), number: 2, total: 3) == "2/3 · 0:03 · Saved manually")
+    }
+
+    @Test func pinnedFrameWithActionsKeepsItsCaption() {
+        #expect(Captions.summary(for: pinned(actions: [.pressedReturn]), number: 2, total: 3) == "Pressed Return")
+    }
+
+    @Test func pinnedFirstAndLastStayStartAndEnd() {
+        #expect(Captions.summary(for: pinned(), number: 1, total: 3) == "Start")
+        #expect(Captions.summary(for: pinned(), number: 3, total: 3) == "End")
+    }
+
+    /// A frame the picker kept for another reason and a save then pinned.
+    @Test func pinnedFrameKeptForAnotherReasonReadsSavedManually() {
+        let picked = PickedFrame(frameIndex: 4, time: 3, context: chrome, actions: [], reason: .visual, pinned: true)
+        #expect(Captions.summary(for: picked, number: 2, total: 3) == "Saved manually")
+    }
 }

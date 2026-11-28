@@ -71,7 +71,7 @@ public enum CapFitter {
         case .commit: best = config.bonusCommit
         case .switchApp: best = config.bonusSwitch
         case .scroll: best = config.bonusScroll
-        case .start, .beforeAction, .typing, .visual, .stop: best = 0
+        case .start, .beforeAction, .typing, .visual, .stop, .manual: best = 0
         }
         for action in frame.actions {
             switch action {

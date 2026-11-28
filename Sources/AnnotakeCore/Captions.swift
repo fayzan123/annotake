@@ -30,13 +30,18 @@ public enum Captions {
         }
     }
 
-    /// The frame's actions joined with " → ", or Start / End / Screen changed when it has none.
+    /// A frame saved by hand that has no action of its own.
+    public static let savedManually = "Saved manually"
+
+    /// The frame's actions joined with " → ", or Start / End / Saved manually / Screen changed when it
+    /// has none.
     public static func summary(for frame: PickedFrame, number: Int, total: Int) -> String {
         if !frame.actions.isEmpty {
             return frame.actions.map(text(for:)).joined(separator: " → ")
         }
         if number == 1 { return "Start" }
         if number == total { return "End" }
+        if frame.pinned { return savedManually }
         return "Screen changed"
     }
 

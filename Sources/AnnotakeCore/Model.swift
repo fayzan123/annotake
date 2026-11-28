@@ -72,6 +72,12 @@ public enum InputEventKind: Sendable, Equatable, Codable {
     case switched(FrameContext)
     /// Same window, new title: context only, not an action.
     case titleChanged(window: String?)
+    /// Hands-free: the trigger went down, and a save may follow. The frame on screen is held (spec §3.1).
+    case saveArmed
+    /// Trigger + the save key: keep the frame on screen, and never cap it (spec §5.3).
+    case saveFrame
+    /// The trigger came up with no save: the held frame is let go.
+    case saveDisarmed
 }
 
 public struct InputEvent: Sendable, Equatable, Codable {
@@ -97,6 +103,8 @@ public enum StepAction: Sendable, Equatable, Codable {
 
 public enum KeepReason: String, Sendable, Codable {
     case start, beforeAction, click, commit, switchApp, typing, scroll, visual, stop
+    /// Saved by hand with trigger + the save key.
+    case manual
 }
 
 /// A candidate frame: the screen, plus what the user did on it.
@@ -105,15 +113,20 @@ public struct KeptFrame: Sendable, Equatable {
     public let context: FrameContext
     public var actions: [StepAction]
     public let reason: KeepReason
+    /// Saved by hand: the cap never removes it (spec §5.5). A flag, not an action, so it never moves to
+    /// another frame.
+    public var pinned: Bool
 
     public var frameIndex: Int { sample.index }
     public var time: TimeInterval { sample.time }
 
-    public init(sample: FrameSample, context: FrameContext, actions: [StepAction], reason: KeepReason) {
+    public init(sample: FrameSample, context: FrameContext, actions: [StepAction], reason: KeepReason,
+                pinned: Bool = false) {
         self.sample = sample
         self.context = context
         self.actions = actions
         self.reason = reason
+        self.pinned = pinned
     }
 }
 
@@ -124,18 +137,46 @@ public struct PickedFrame: Sendable, Equatable, Codable {
     public let context: FrameContext
     public var actions: [StepAction]
     public let reason: KeepReason
+    /// Saved by hand (spec §5.3). Written only when true, so a capture without a save is stored as before.
+    public var pinned: Bool
 
     public init(_ kept: KeptFrame) {
         self.init(frameIndex: kept.frameIndex, time: kept.time, context: kept.context,
-                  actions: kept.actions, reason: kept.reason)
+                  actions: kept.actions, reason: kept.reason, pinned: kept.pinned)
     }
 
-    public init(frameIndex: Int, time: TimeInterval, context: FrameContext, actions: [StepAction], reason: KeepReason) {
+    public init(frameIndex: Int, time: TimeInterval, context: FrameContext, actions: [StepAction], reason: KeepReason,
+                pinned: Bool = false) {
         self.frameIndex = frameIndex
         self.time = time
         self.context = context
         self.actions = actions
         self.reason = reason
+        self.pinned = pinned
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case frameIndex, time, context, actions, reason, pinned
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        frameIndex = try container.decode(Int.self, forKey: .frameIndex)
+        time = try container.decode(TimeInterval.self, forKey: .time)
+        context = try container.decode(FrameContext.self, forKey: .context)
+        actions = try container.decode([StepAction].self, forKey: .actions)
+        reason = try container.decode(KeepReason.self, forKey: .reason)
+        pinned = try container.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(frameIndex, forKey: .frameIndex)
+        try container.encode(time, forKey: .time)
+        try container.encode(context, forKey: .context)
+        try container.encode(actions, forKey: .actions)
+        try container.encode(reason, forKey: .reason)
+        if pinned { try container.encode(true, forKey: .pinned) }
     }
 
     /// The point of every click, in order, for numbered click markers.
@@ -165,4 +206,6 @@ public enum PickerOutput: Sendable, Equatable {
     case persist(frameIndex: Int)
     /// These candidates were dropped; their saved pixels may be deleted.
     case discard(frameIndices: [Int])
+    /// This frame was saved by hand: it is kept and pinned. Its pixels are already saved.
+    case saved(frameIndex: Int)
 }

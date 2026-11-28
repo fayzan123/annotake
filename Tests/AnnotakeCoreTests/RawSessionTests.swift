@@ -69,4 +69,57 @@ struct RawSessionTests {
             try RawSessionIO.read(from: directory)
         }
     }
+
+    // MARK: - Frames saved by hand
+
+    /// Manifests written before frames could be saved by hand have no `pinned` key.
+    @Test func pickedFrameWithoutPinnedDecodes() throws {
+        let json = #"""
+        {"frameIndex": 7, "time": 1.5, "context": {"app": "Finder", "window": "Downloads"},
+         "actions": [{"pressedReturn": {}}], "reason": "commit"}
+        """#
+        let frame = try JSONDecoder().decode(PickedFrame.self, from: Data(json.utf8))
+        #expect(frame.pinned == false)
+        #expect(frame == PickedFrame(frameIndex: 7, time: 1.5, context: FrameContext(app: "Finder", window: "Downloads"),
+                                     actions: [.pressedReturn], reason: .commit))
+
+        let pinned = PickedFrame(frameIndex: 7, time: 1.5, context: FrameContext(app: "Finder", window: nil),
+                                 actions: [], reason: .manual, pinned: true)
+        let data = try JSONEncoder().encode(pinned)
+        let decoded = try JSONDecoder().decode(PickedFrame.self, from: data)
+        #expect(decoded == pinned)
+        #expect(decoded.pinned)
+    }
+
+    /// A frame that isn't pinned is written as it was before, so a capture without a save is unchanged.
+    @Test func unpinnedFrameIsWrittenWithoutTheKey() throws {
+        let frame = PickedFrame(frameIndex: 1, time: 0, context: FrameContext(app: "Finder", window: nil),
+                                actions: [], reason: .start)
+        let json = try #require(String(data: JSONEncoder().encode(frame), encoding: .utf8))
+        #expect(!json.contains("pinned"))
+    }
+
+    @Test func pickedFrameCopiesPinnedFromKept() {
+        var kept = SceneBuilder.keptStub(index: 3, time: 1)
+        #expect(PickedFrame(kept).pinned == false)
+        kept.pinned = true
+        #expect(PickedFrame(kept).pinned)
+    }
+
+    @Test(arguments: [InputEventKind.saveArmed, .saveFrame, .saveDisarmed])
+    func saveEventsRoundTrip(kind: InputEventKind) throws {
+        let event = InputEvent(time: 1, kind: kind)
+        let data = try JSONEncoder().encode(event)
+        #expect(try JSONDecoder().decode(InputEvent.self, from: data) == event)
+    }
+
+    @Test func sessionWithSaveEventsRoundTrips() throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var session = Scenes.clickFlow()
+        session.events += [InputEvent(time: 6.5, kind: .saveArmed), InputEvent(time: 6.6, kind: .saveFrame),
+                           InputEvent(time: 6.7, kind: .saveArmed), InputEvent(time: 6.8, kind: .saveDisarmed)]
+        try RawSessionIO.write(session, to: directory)
+        #expect(try RawSessionIO.read(from: directory) == session)
+    }
 }
