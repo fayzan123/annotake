@@ -39,7 +39,10 @@ public final class CaptureStream: NSObject, @unchecked Sendable {
         super.init()
     }
 
-    public func start(filter: SCContentFilter, output: OutputSize, showsCursor: Bool, queue: DispatchQueue,
+    /// - Parameter sourceRect: the part of a display to capture, in points relative to that display
+    ///   (AreaTarget.sourceRect). Nil captures everything the filter covers.
+    public func start(filter: SCContentFilter, output: OutputSize, sourceRect: CGRect? = nil, showsCursor: Bool,
+                      queue: DispatchQueue,
                       onFrame: @escaping @Sendable (CapturedFrame) -> Void,
                       onEnd: @escaping @Sendable (CaptureError?) -> Void) async throws {
         self.onFrame = onFrame
@@ -47,6 +50,7 @@ public final class CaptureStream: NSObject, @unchecked Sendable {
         let configuration = SCStreamConfiguration()
         configuration.width = output.width
         configuration.height = output.height
+        if let sourceRect { configuration.sourceRect = sourceRect }
         configuration.minimumFrameInterval = CMTime(value: 1, timescale: Self.framesPerSecond)
         configuration.pixelFormat = kCVPixelFormatType_32BGRA
         configuration.showsCursor = showsCursor

@@ -46,10 +46,28 @@ final class RecordingPipeline: @unchecked Sendable {
         /// Global points; nil when unknown.
         var cursorHotspot: @Sendable () -> CGPoint?
         var cursorScale: Double
+        /// An area recording: the part of the display to capture, in points relative to it. Nil for a whole
+        /// screen or a window.
+        var sourceRect: CGRect? = nil
+        /// Whether the picker looks only under the stream's dirty rects. False for an area: nobody has measured
+        /// whether those are relative to the area or to the display (area design §5).
+        var trustsDirtyRects = true
+        /// The crop's minimum caption and marker sizes on every frame. True for an area, whose frames can be as
+        /// narrow as a crop (area design §4.5).
+        var sizingFloors = false
+
+        /// How the capture's frames are rendered, now and in every later re-render.
+        var renderOptions: RenderOptions {
+            RenderOptions(captionStrip: settings.captionStrip, clickMarkers: settings.clickMarkers,
+                          sizingFloors: sizingFloors)
+        }
     }
 
     static let sessionFolderName = "session"
     static let logInterval: TimeInterval = 1
+    /// An area recording logs the stream's own dirty rects for this many frames, so a look at the log tells
+    /// whether macOS reports them relative to the area.
+    static let areaDirtyRectsLoggedFrames = 20
     private static let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
 
     /// Time zero for every stamp, in `ProcessInfo.systemUptime` seconds.
@@ -114,6 +132,19 @@ final class RecordingPipeline: @unchecked Sendable {
                 ? CaptionLayout.maxStripHeight(forWidth: CropRules.captionSizingFloor) : 0)
     }
 
+    /// The dirty rects the picker gets for a frame: the stream's when they're trusted, else the whole frame,
+    /// whatever the stream said.
+    static func dirtyRects(_ reported: [PixelRect], output: OutputSize, trusted: Bool) -> [PixelRect] {
+        trusted ? reported : [PixelRect(x: 0, y: 0, width: output.width, height: output.height)]
+    }
+
+    /// "area dirty rects: frame 3: 300×40 at (10, 20), 1240×620 at (0, 0)". Rects are in capture pixels as
+    /// the stream gave them, top-left origin.
+    static func areaDirtyRectsLine(frame: Int, rects: [PixelRect]) -> String {
+        let list = rects.map { "\($0.width)×\($0.height) at (\($0.x), \($0.y))" }.joined(separator: ", ")
+        return "area dirty rects: frame \(frame): \(rects.isEmpty ? "none" : list)"
+    }
+
     /// The current mapping from global points to output pixels. Safe from any thread.
     var mapping: TargetMapping { mappingNow.withLock { $0 } }
 
@@ -145,8 +176,8 @@ final class RecordingPipeline: @unchecked Sendable {
         }
         do {
             try await stream.start(
-                filter: filter, output: configuration.mapping.output, showsCursor: configuration.showsCursor,
-                queue: queue,
+                filter: filter, output: configuration.mapping.output, sourceRect: configuration.sourceRect,
+                showsCursor: configuration.showsCursor, queue: queue,
                 onFrame: { [weak self] frame in self?.received(frame) },
                 onEnd: { [weak self] error in
                     guard let self else { return }
@@ -272,7 +303,13 @@ final class RecordingPipeline: @unchecked Sendable {
         signatureMillisecondsTotal += milliseconds
         currentStats.signatureMillisecondsAverage = signatureMillisecondsTotal / Double(currentStats.completeFrames)
         currentStats.signatureMillisecondsMax = max(currentStats.signatureMillisecondsMax, milliseconds)
+        // The log keeps what the stream reported; the picker gets what the recording trusts.
         logWindow.note(signature, dirtyRects: captured.dirtyRects)
+        if !configuration.trustsDirtyRects, captured.index < Self.areaDirtyRectsLoggedFrames {
+            log(Self.areaDirtyRectsLine(frame: captured.index, rects: captured.dirtyRects))
+        }
+        let dirtyRects = Self.dirtyRects(captured.dirtyRects, output: configuration.mapping.output,
+                                         trusted: configuration.trustsDirtyRects)
 
         pixels.put(captured.pixelBuffer, frameIndex: captured.index)
         // Read as the frame arrives, so the frame's line 2 has the title it shows.
@@ -281,7 +318,7 @@ final class RecordingPipeline: @unchecked Sendable {
             handle(live.receive(InputEvent(time: now, kind: change)))
         }
         handle(live.receive(FrameSample(index: captured.index, time: now, signature: signature,
-                                        dirtyRects: captured.dirtyRects, cursor: cursor)))
+                                        dirtyRects: dirtyRects, cursor: cursor)))
         finishIfDone()
     }
 
@@ -383,7 +420,7 @@ final class RecordingPipeline: @unchecked Sendable {
         let target = configuration.targetDescription
         let created = startDate
         let name = CaptureStore.folderName(for: created)
-        let options = RenderOptions(captionStrip: settings.captionStrip, clickMarkers: settings.clickMarkers)
+        let options = configuration.renderOptions
         let writer = self.writer
         let queue = self.queue
         let callback = onFinished

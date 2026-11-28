@@ -25,6 +25,9 @@ final class SessionController: InputMonitorDelegate {
         var captureID: Int?
         var pipeline: RecordingPipeline?
         var screen: NSScreen?
+        /// The area a hands-free recording was started on, in global points with a top-left origin. Nil records
+        /// what the Record setting resolves to.
+        var area: CGRect?
         var candidates = 0
         /// When a frame was last saved by hand: the pill says so for a moment.
         var savedAt: TimeInterval?
@@ -186,17 +189,32 @@ final class SessionController: InputMonitorDelegate {
         do {
             let (snapshot, content) = try await contentCache.current()
             guard !recording.discarded else { return }
-            guard let resolved = TargetResolver.resolve(Self.setting(settings.recordTarget),
-                                                        cursor: Self.cursorLocation(), in: snapshot) else {
-                throw CaptureError.contentUnavailable
-            }
             let plan = FilterPlan.make(ownBundleID: Self.bundleID, snapshot: snapshot,
                                        statusItemWindowNumber: statusMenu?.windowNumber,
                                        statusItemFrame: statusMenu?.globalFrame)
             log("status item in frames: \(plan.statusItem); excluding \(plan.excludedBundleIDs.count) app(s), "
                 + "\(plan.exceptingWindowIDs.count) window exception(s)")
-            let target = try Self.engineTarget(resolved.target, plan: plan, content: content)
-            let output = RecordingPipeline.outputSize(sourcePixels: target.sourcePixels, settings: settings)
+            let target: EngineTarget
+            var note: String?
+            if let area = recording.area {
+                // The recording's own area, never the Record setting: a change made while the chooser was open
+                // applies to the next recording. No fallback either: a whole screen is more than was chosen.
+                let (display, areaTarget) = try Self.areaTarget(area, in: snapshot)
+                target = try Self.engineTarget(areaTarget, on: display, plan: plan, content: content)
+            } else {
+                guard let resolved = TargetResolver.resolve(Self.setting(settings.recordTarget),
+                                                            cursor: Self.cursorLocation(), in: snapshot) else {
+                    throw CaptureError.contentUnavailable
+                }
+                target = try Self.engineTarget(resolved.target, plan: plan, content: content)
+                note = resolved.note
+            }
+            let output = RecordingPipeline.outputSize(sourcePixels: target.sourcePixels, settings: settings,
+                                                      floors: target.area != nil)
+            // An area is named by the size of its frames, as the chooser's label was.
+            let description = target.area.map {
+                AreaSelection.targetDescription(output, displayName: $0.displayName)
+            } ?? target.description
             let mapping = TargetMapping(screenRect: target.screenRect, output: output)
             let cursorScale = max(1, UserDefaults(suiteName: Self.cursorSizeDomain)?.double(forKey: Self.cursorSizeKey) ?? 1)
             let pipeline = RecordingPipeline(
@@ -207,8 +225,10 @@ final class SessionController: InputMonitorDelegate {
                     store: CaptureStore(root: settings.saveLocation),
                     initialContext: target.window?.context ?? context.initialContext(),
                     recordedWindowID: target.window?.id,
-                    targetDescription: target.description, showsCursor: true,
-                    cursorHotspot: { CGEvent(source: nil)?.location }, cursorScale: cursorScale),
+                    targetDescription: description, showsCursor: true,
+                    cursorHotspot: { CGEvent(source: nil)?.location }, cursorScale: cursorScale,
+                    sourceRect: target.area?.sourceRect, trustsDirtyRects: target.area == nil,
+                    sizingFloors: target.area != nil),
                 filter: target.filter)
             pipeline.onCandidateCount = { [weak self] count in self?.candidatesChanged(count, for: recording) }
             pipeline.onSaved = { [weak self] in self?.frameSaved(for: recording) }
@@ -222,13 +242,14 @@ final class SessionController: InputMonitorDelegate {
                 connectInputs(to: pipeline, contextSource: target.window == nil ? .focus : .recordedWindow)
             }
             try await pipeline.start()
-            log("recording started: \(output.width)×\(output.height), \(target.kind)")
+            log("recording started: \(output.width)×\(output.height), \(target.kind)"
+                + (target.area.map { " \(Self.areaLogNote($0.target))" } ?? ""))
             if recording.discarded {
                 pipeline.discard()
             } else if recording.ended {
                 pipeline.stop()
             } else if recording === current {
-                handle(.engineStarted(note: resolved.note))
+                handle(.engineStarted(note: note))
             }
         } catch {
             log("recording couldn't start: \(error)")
@@ -388,19 +409,61 @@ final class SessionController: InputMonitorDelegate {
         var kind: String
         /// A recorded window, which line 2 names (spec §4.2); nil for screens.
         var window: (id: CGWindowID, context: FrameContext)?
+        /// An area recording: the part of the display that's captured. Nil for a whole screen or a window.
+        var area: EngineArea?
+    }
+
+    private struct EngineArea {
+        var target: AreaTarget
+        var displayName: String
+        var sourceRect: CGRect { target.sourceRect }
+    }
+
+    /// The display an area is on, the one holding its centre, and the area as the capture needs it. A display
+    /// that's gone, or an area with nothing left on it, is `targetGone`.
+    nonisolated static func areaTarget(_ area: CGRect, in snapshot: ContentSnapshot) throws
+        -> (display: DisplayInfo, target: AreaTarget) {
+        let centre = CGPoint(x: area.midX, y: area.midY)
+        guard let display = snapshot.displays.first(where: { $0.frame.contains(centre) }),
+              let target = AreaTarget(area: area, displayFrame: display.frame, displayPixelSize: display.pixelSize)
+        else { throw CaptureError.targetGone }
+        return (display, target)
+    }
+
+    /// "800×400 pt at (560, 300) of its display, 800×400 px", for the log.
+    nonisolated static func areaLogNote(_ target: AreaTarget) -> String {
+        let rect = target.sourceRect
+        return "\(Int(rect.width))×\(Int(rect.height)) pt at (\(Int(rect.minX)), \(Int(rect.minY))) of its display, "
+            + "\(Int(target.sourcePixels.width))×\(Int(target.sourcePixels.height)) px"
+    }
+
+    /// The filter a screen recording uses: the display without Annotake, the banners, and the menu-bar icon.
+    private static func displayFilter(_ display: DisplayInfo, plan: FilterPlan,
+                                      content: SCShareableContent) throws -> SCContentFilter {
+        guard let scDisplay = content.displays.first(where: { $0.displayID == display.id }) else {
+            throw CaptureError.targetGone
+        }
+        let excluded = content.applications.filter { plan.excludedBundleIDs.contains($0.bundleIdentifier) }
+        let excepting = content.windows.filter { plan.exceptingWindowIDs.contains($0.windowID) }
+        return SCContentFilter(display: scDisplay, excludingApplications: excluded, exceptingWindows: excepting)
+    }
+
+    /// An area of a display: the screen's own filter, with the stream cut to the area's source rect. Its
+    /// description is written once the output size is known.
+    private static func engineTarget(_ area: AreaTarget, on display: DisplayInfo, plan: FilterPlan,
+                                     content: SCShareableContent) throws -> EngineTarget {
+        EngineTarget(filter: try displayFilter(display, plan: plan, content: content),
+                     sourcePixels: area.sourcePixels, screenRect: area.screenRect,
+                     description: "Area on \(display.name)", kind: "area", window: nil,
+                     area: EngineArea(target: area, displayName: display.name))
     }
 
     private static func engineTarget(_ target: ResolvedTarget, plan: FilterPlan,
                                      content: SCShareableContent) throws -> EngineTarget {
         switch target {
         case .display(let display):
-            guard let scDisplay = content.displays.first(where: { $0.displayID == display.id }) else {
-                throw CaptureError.targetGone
-            }
-            let excluded = content.applications.filter { plan.excludedBundleIDs.contains($0.bundleIdentifier) }
-            let excepting = content.windows.filter { plan.exceptingWindowIDs.contains($0.windowID) }
             return EngineTarget(
-                filter: SCContentFilter(display: scDisplay, excludingApplications: excluded, exceptingWindows: excepting),
+                filter: try displayFilter(display, plan: plan, content: content),
                 sourcePixels: display.pixelSize, screenRect: display.frame,
                 description: "Screen: \(display.name)", kind: "screen", window: nil)
         case .window(let window):
@@ -430,7 +493,7 @@ final class SessionController: InputMonitorDelegate {
         }
     }
 
-    private static func failure(_ error: Error) -> SessionMachine.StartFailure {
+    nonisolated static func failure(_ error: Error) -> SessionMachine.StartFailure {
         switch error {
         case CaptureError.permissionDenied: .screenRecordingPermission
         case CaptureStoreError.saveLocationUnavailable: .saveLocationUnavailable
