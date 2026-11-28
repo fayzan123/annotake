@@ -11,17 +11,33 @@ enum PillText {
         }
     }
 
+    /// What the pill's last part reads right after a frame is saved by hand.
+    static let frameSaved = "frame saved"
+    /// How long it reads that.
+    static let savedDuration: TimeInterval = 1
+
     /// e.g. `● 0:04 · 3 frames · release ⌘ to stop`. Past the cap it reads `best 20 of 27`: it never promises
-    /// more than the card will hold, and the growing total shows recording goes on.
+    /// more than the card will hold, and the growing total shows recording goes on. Right after a save by hand
+    /// the stop hint gives way to `frame saved`, so the timer and the count stay in place.
     static func recording(mode: RecordingMode, elapsed: TimeInterval, frames: Int, maxFrames: Int,
-                          trigger: TriggerKey) -> String {
+                          trigger: TriggerKey, justSaved: Bool = false) -> String {
         let count = frames > maxFrames ? "best \(maxFrames) of \(frames)" : frames == 1 ? "1 frame" : "\(frames) frames"
         let key = glyph(trigger)
-        let hint = switch mode {
-        case .hold: "release \(key) to stop"
-        case .handsFree: "double-tap \(key) to stop · \(trigger == .fn ? "fn+Esc" : key + "Esc") cancels"
+        let hint = if justSaved {
+            frameSaved
+        } else {
+            switch mode {
+            case .hold: "release \(key) to stop"
+            case .handsFree: "double-tap \(key) to stop · \(trigger == .fn ? "fn+Esc" : key + "Esc") cancels"
+            }
         }
         return "● \(Captions.timestamp(elapsed)) · \(count) · \(hint)"
+    }
+
+    /// Whether a save at `savedAt` still shows at `now`.
+    static func justSaved(savedAt: TimeInterval?, now: TimeInterval) -> Bool {
+        guard let savedAt else { return false }
+        return now - savedAt < savedDuration
     }
 
     static func message(_ message: SessionMachine.PillMessage) -> String {

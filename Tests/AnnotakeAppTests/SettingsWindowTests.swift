@@ -1,4 +1,6 @@
 @testable import AnnotakeApp
+import AnnotakeCore
+import AnnotakeInput
 import Combine
 import Foundation
 import Testing
@@ -439,5 +441,41 @@ struct SettingsWindowTests {
         let start = try #require(delegate, "AppMain.swift declares AppDelegate")
         let resumed = lines[start...].contains("signup.resume()")
         #expect(resumed, "AppDelegate sends a saved address at launch")
+    }
+
+    // MARK: - Saving a frame by hand (spec §3.1)
+
+    /// The glyph follows the trigger key, and the key's name comes from SaveKey.current, so the line can't drift from
+    /// the key the tap swallows.
+    @Test func saveGestureLineFollowsTheTriggerAndTheSaveKey() {
+        #expect(SaveKey.current.name == "Space")
+        #expect(SettingsText.saveGesture(trigger: .rightCommand)
+                == "⌘ + Space saves the frame on screen while recording (needs Accessibility)")
+        #expect(SettingsText.saveGesture(trigger: .rightOption)
+                == "⌥ + Space saves the frame on screen while recording (needs Accessibility)")
+        #expect(SettingsText.saveGesture(trigger: .fn)
+                == "fn + Space saves the frame on screen while recording (needs Accessibility)")
+        for key in TriggerKey.allCases {
+            #expect(SettingsText.saveGesture(trigger: key)
+                    == "\(PillText.glyph(key)) + \(SaveKey.current.name) saves the frame on screen while recording (needs Accessibility)")
+        }
+    }
+
+    /// General's trigger section lists the gesture under how to record.
+    @Test func generalsTriggerSectionListsTheSaveGesture() throws {
+        let lines = try PillTextTests.sourceLines("Sources/AnnotakeApp/SettingsWindow.swift")
+        let tab = try #require(lines.firstIndex(of: "struct GeneralTab: View {"))
+        let picker = try #require(lines[tab...].firstIndex { $0.hasPrefix(#"Picker("Trigger key""#) })
+        let sounds = try #require(lines[picker...].firstIndex { $0.hasPrefix(#"Toggle("Sounds""#) })
+        let section = lines[picker..<sounds]
+        #expect(section.contains(#"Note("Hold the key to record, or double-tap it to record hands-free.")"#))
+        #expect(section.contains("Note(SettingsText.saveGesture(trigger: model.settings.triggerKey))"))
+    }
+
+    /// The README lists it too, by the key's name: a change of save key has to change it there as well.
+    @Test func theReadmeListsTheSaveGesture() throws {
+        let readme = try String(contentsOf: EmailConsentTests.repositoryRoot().appending(path: "README.md"), encoding: .utf8)
+        #expect(readme.contains(
+            "**Right ⌘ + \(SaveKey.current.name)** saves the frame on screen while recording (needs Accessibility)"))
     }
 }

@@ -83,6 +83,8 @@ final class RecordingPipeline: @unchecked Sendable {
     private var windowTitle: RecordedWindowTitle
 
     var onCandidateCount: (@MainActor @Sendable (Int) -> Void)?
+    /// A frame was saved by hand (spec §5.3). Called after `onCandidateCount`, so the count is already new.
+    var onSaved: (@MainActor @Sendable () -> Void)?
     var onFinished: (@MainActor @Sendable (Result<FinishedCapture, Error>) -> Void)?
     /// The stream stopped by itself before `stop()`: the window closed, the display went away or slept.
     var onStreamEnded: (@MainActor @Sendable (CaptureError?) -> Void)?
@@ -286,6 +288,7 @@ final class RecordingPipeline: @unchecked Sendable {
     }
 
     private func handle(_ outputs: [LiveSession.Output]) {
+        var saved = false
         for output in outputs {
             switch output {
             case .tookFrame(let frame):
@@ -307,7 +310,7 @@ final class RecordingPipeline: @unchecked Sendable {
                     for url in urls { try? FileManager.default.removeItem(at: url) }
                 }
             case .saved:
-                break
+                saved = true
             }
         }
         let count = live.candidateCount
@@ -316,6 +319,9 @@ final class RecordingPipeline: @unchecked Sendable {
             if let callback = onCandidateCount {
                 DispatchQueue.main.async { callback(count) }
             }
+        }
+        if saved, let callback = onSaved {
+            DispatchQueue.main.async { callback() }
         }
     }
 

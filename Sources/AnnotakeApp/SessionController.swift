@@ -26,6 +26,8 @@ final class SessionController: InputMonitorDelegate {
         var pipeline: RecordingPipeline?
         var screen: NSScreen?
         var candidates = 0
+        /// When a frame was last saved by hand: the pill says so for a moment.
+        var savedAt: TimeInterval?
         /// Stopped or discarded.
         var ended = false
         var discarded = false
@@ -203,6 +205,7 @@ final class SessionController: InputMonitorDelegate {
                     cursorHotspot: { CGEvent(source: nil)?.location }, cursorScale: cursorScale),
                 filter: target.filter)
             pipeline.onCandidateCount = { [weak self] count in self?.candidatesChanged(count, for: recording) }
+            pipeline.onSaved = { [weak self] in self?.frameSaved(for: recording) }
             pipeline.onFinished = { [weak self] result in self?.finished(recording, result) }
             pipeline.onStreamEnded = { [weak self] _ in self?.streamEnded(recording) }
             recording.pipeline = pipeline
@@ -306,6 +309,19 @@ final class SessionController: InputMonitorDelegate {
         refreshPill()
     }
 
+    /// A frame was saved by hand: the pill confirms it at once, and so does a sound, since eyes are on the
+    /// thing being saved (spec §3.2).
+    private func frameSaved(for recording: Recording) {
+        guard recording === current else { return }
+        recording.savedAt = ProcessInfo.processInfo.systemUptime
+        refreshPill()
+        if machine.sounds { Sounds.playSaved() }
+        // The 1 s timer isn't in step with the save, so the stop hint comes back by its own refresh.
+        _ = Timer.onMainRunLoop(interval: PillText.savedDuration, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshPill() }
+        }
+    }
+
     // MARK: - The pill
 
     private func startElapsedTimer() {
@@ -328,7 +344,8 @@ final class SessionController: InputMonitorDelegate {
         let settings = settingsStore.settings
         return PillText.recording(mode: recording.mode, elapsed: time - recording.startedAt,
                                   frames: recording.candidates, maxFrames: settings.maxFrames,
-                                  trigger: settings.triggerKey)
+                                  trigger: settings.triggerKey,
+                                  justSaved: PillText.justSaved(savedAt: recording.savedAt, now: time))
     }
 
     private func refreshPill() {

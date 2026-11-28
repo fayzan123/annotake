@@ -40,6 +40,55 @@ struct PillTextTests {
                 == "● 0:12 · 5 frames · double-tap fn to stop · fn+Esc cancels")
     }
 
+    // MARK: - A frame saved by hand (spec §3.2)
+
+    /// For a second after a save, the last part reads `frame saved` in place of the stop hint, so the timer and
+    /// the count stay where they are.
+    @Test func justSavedReplacesTheHint() {
+        #expect(PillText.recording(mode: .hold, elapsed: 4, frames: 4, maxFrames: 20, trigger: .rightCommand,
+                                   justSaved: true)
+                == "● 0:04 · 4 frames · frame saved")
+        #expect(PillText.recording(mode: .handsFree, elapsed: 12, frames: 5, maxFrames: 20, trigger: .rightCommand,
+                                   justSaved: true)
+                == "● 0:12 · 5 frames · frame saved")
+        #expect(PillText.recording(mode: .hold, elapsed: 34, frames: 27, maxFrames: 20, trigger: .fn, justSaved: true)
+                == "● 0:34 · best 20 of 27 · frame saved")
+        #expect(PillText.recording(mode: .hold, elapsed: 4, frames: 4, maxFrames: 20, trigger: .rightCommand,
+                                   justSaved: false)
+                == "● 0:04 · 4 frames · release ⌘ to stop")
+        #expect(PillText.frameSaved == "frame saved")
+    }
+
+    @Test func theConfirmationLastsOneSecond() {
+        #expect(PillText.savedDuration == 1)
+        #expect(!PillText.justSaved(savedAt: nil, now: 10))
+        #expect(PillText.justSaved(savedAt: 10, now: 10))
+        #expect(PillText.justSaved(savedAt: 10, now: 10.99))
+        #expect(!PillText.justSaved(savedAt: 10, now: 11))
+    }
+
+    /// No test builds SessionController or RecordingPipeline: either would start the screen recording engine. These
+    /// lines carry a save from the picker to the pill and the sound.
+    @Test func aSaveReachesThePillAndTheSound() throws {
+        let pipeline = try Self.sourceLines("Sources/AnnotakeApp/RecordingPipeline.swift")
+        #expect(pipeline.contains("var onSaved: (@MainActor @Sendable () -> Void)?"))
+        let saved = try #require(pipeline.firstIndex(of: "case .saved:"), "the pipeline handles a save")
+        #expect(pipeline[saved + 1] == "saved = true")
+        let count = try #require(pipeline.firstIndex(of: "if count != reportedCandidates {"))
+        let report = try #require(pipeline.firstIndex(of: "if saved, let callback = onSaved {"), "the pipeline reports it")
+        #expect(count < report, "after the count, so the pill shows the new count with the confirmation")
+
+        let controller = try Self.sourceLines("Sources/AnnotakeApp/SessionController.swift")
+        #expect(controller.contains("pipeline.onSaved = { [weak self] in self?.frameSaved(for: recording) }"))
+        let handler = try #require(controller.firstIndex { $0.hasPrefix("private func frameSaved(for recording: Recording)") })
+        let end = try #require(controller[handler...].firstIndex(of: "}"))
+        let body = controller[handler..<end]
+        #expect(body.contains("guard recording === current else { return }"))
+        #expect(body.contains("refreshPill()"), "the pill is refreshed at once")
+        #expect(body.contains("if machine.sounds { Sounds.playSaved() }"), "the sound follows the Sounds setting")
+        #expect(controller.contains("justSaved: PillText.justSaved(savedAt: recording.savedAt, now: time))"))
+    }
+
     @Test func messages() {
         #expect(PillText.message(.screenRecordingNeeded) == "Screen Recording permission needed")
         #expect(PillText.message(.couldNotStart) == "Couldn't start recording — try again")

@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import AnnotakeCore
+import AnnotakeInput
 import SwiftUI
 
 /// Settings text that tests pin.
@@ -8,6 +9,12 @@ enum SettingsText {
     /// 0.25 → "250 ms"
     static func milliseconds(_ seconds: TimeInterval) -> String {
         "\(Int((seconds * 1000).rounded())) ms"
+    }
+
+    /// Saving a frame by hand (spec §3.1), e.g. "⌘ + Space saves the frame on screen while recording (needs
+    /// Accessibility)". The key's name comes from the key the tap swallows.
+    static func saveGesture(trigger: TriggerKey) -> String {
+        "\(PillText.glyph(trigger)) + \(SaveKey.current.name) saves the frame on screen while recording (needs Accessibility)"
     }
 
     /// Spec §3.6, verbatim.
@@ -257,7 +264,10 @@ struct GeneralTab: View {
                     }
                 }
             } footer: {
-                Note("Hold the key to record, or double-tap it to record hands-free.")
+                VStack(alignment: .leading, spacing: 4) {
+                    Note("Hold the key to record, or double-tap it to record hands-free.")
+                    Note(SettingsText.saveGesture(trigger: model.settings.triggerKey))
+                }
             }
             Section {
                 Toggle("Sounds", isOn: model.binding(\.sounds))
