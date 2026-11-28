@@ -38,6 +38,26 @@ enum Scenes {
                           frames: frames, events: events, stopTime: 8.0)
     }
 
+    /// A hands-free recording with a tooltip saved by hand: the trigger press hides the tooltip, and the
+    /// save keeps the frame from before it. Later the trigger is pressed and let go with no save.
+    static func savedTooltip() -> RawSession {
+        var scene = SceneBuilder()
+        let frames = [
+            scene.frame(at: 0.0),
+            scene.frame(at: 1.0, set: [100: 90]),             // a tooltip: one tile
+            scene.frame(at: 1.6, set: [100: 200]),            // gone when the trigger goes down
+            scene.frame(at: 3.0, set: .tiles(0..<12)),        // a dialog
+        ]
+        let events = [
+            InputEvent(time: 1.5, kind: .saveArmed),
+            InputEvent(time: 1.7, kind: .saveFrame),
+            InputEvent(time: 3.1, kind: .saveArmed),
+            InputEvent(time: 3.2, kind: .saveDisarmed),
+        ]
+        return RawSession(geometry: scene.geometry, initialContext: FrameContext(app: "TestApp", window: "Main"),
+                          frames: frames, events: events, stopTime: 5.0)
+    }
+
     static let downloads = FrameContext(app: "Finder", window: "Downloads")
     static let code = FrameContext(app: "Code", window: "main.swift — annotake")
 

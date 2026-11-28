@@ -5,6 +5,9 @@ public struct ReplayLogEntry: Sendable, Equatable {
     public enum Kind: Sendable, Equatable {
         case keep(frameIndex: Int, reason: KeepReason)
         case discard(frameIndices: [Int])
+        /// A save by hand kept and pinned the frame. A frame held for a save shows as a `manual` keep
+        /// first, and as a discard if the trigger came up without one.
+        case saved(frameIndex: Int)
     }
 
     public let time: TimeInterval
@@ -44,6 +47,8 @@ public enum SessionReplayer {
                     log.append(ReplayLogEntry(time: time, kind: .keep(frameIndex: frameIndex, reason: reason)))
                 case let .discard(frameIndices, time):
                     log.append(ReplayLogEntry(time: time, kind: .discard(frameIndices: frameIndices)))
+                case let .saved(frameIndex, time):
+                    log.append(ReplayLogEntry(time: time, kind: .saved(frameIndex: frameIndex)))
                 case .tookFrame, .tookEvent:
                     break
                 }
@@ -87,6 +92,8 @@ public enum ReplayReport {
                 lines.append("\(clock(entry.time))  keep     #\(frameIndex)  \(reason.rawValue)")
             case .discard(let frameIndices):
                 lines.append("\(clock(entry.time))  discard  " + frameIndices.map { "#\($0)" }.joined(separator: " "))
+            case .saved(let frameIndex):
+                lines.append("\(clock(entry.time))  saved    #\(frameIndex)")
             }
         }
         let frames = outcome.result.frames

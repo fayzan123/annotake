@@ -24,6 +24,8 @@ public struct LiveSession: Sendable {
         case tookFrame(FrameSample)
         /// The picker ingested this event; a slot's event carries its final kind.
         case tookEvent(InputEvent)
+        /// A save by hand kept and pinned this frame (spec §5.3).
+        case saved(frameIndex: Int, at: TimeInterval)
     }
 
     private enum Item: Sendable {
@@ -51,7 +53,6 @@ public struct LiveSession: Sendable {
     private var queue: [Item] = []
     private var nextSlotID = 0
     private var nextTick = 0
-    private var persisted = 0
     /// The latest stamp given, and the unbumped stamp it was bumped from, with the bump count. A bumped
     /// stamp is computed from the anchor rather than from the previous stamp, so n bumps past t land
     /// exactly on t + n · stampBump instead of drifting by rounding.
@@ -71,8 +72,8 @@ public struct LiveSession: Sendable {
 
     public var isFinished: Bool { picker.isFinished }
 
-    /// Frames kept so far, for the pill.
-    public var candidateCount: Int { persisted }
+    /// Frames kept so far, for the pill. A frame held for a save counts once it is saved.
+    public var candidateCount: Int { picker.keptCount }
 
     /// The time of the next tick not yet run.
     public var nextTickTime: TimeInterval { Double(nextTick) * Self.tickInterval }
@@ -220,17 +221,18 @@ public struct LiveSession: Sendable {
         map(produced, at: now, into: &out)
     }
 
-    /// Picker outputs as session outputs; a persist carries the reason of the frame it just kept.
+    /// Picker outputs as session outputs. A persist carries the reason of the frame it kept; a frame
+    /// that is only held for a save isn't kept yet, and reads `manual`.
     private mutating func map(_ produced: [PickerOutput], at time: TimeInterval, into out: inout [Output]) {
         for output in produced {
             switch output {
             case .persist(let frameIndex):
-                persisted += 1
-                out.append(.persist(frameIndex: frameIndex, reason: picker.keptFrames.last!.reason, at: time))
+                let reason = picker.keptFrames.last { $0.frameIndex == frameIndex }?.reason ?? .manual
+                out.append(.persist(frameIndex: frameIndex, reason: reason, at: time))
             case .discard(let frameIndices):
                 out.append(.discard(frameIndices: frameIndices, at: time))
-            case .saved:
-                break
+            case .saved(let frameIndex):
+                out.append(.saved(frameIndex: frameIndex, at: time))
             }
         }
     }

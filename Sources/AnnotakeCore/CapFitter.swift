@@ -4,6 +4,7 @@ import Foundation
 public enum CapFitter {
     /// Removes the lowest-cost interior frame until at most max(2, cap) remain.
     /// A removed frame's actions are appended to the previous remaining frame.
+    /// A pinned frame is never removed, so more can remain than the cap when pinned frames need the room.
     /// Returns the remaining frames in time order, and the removed frame indices in removal order.
     public static func fit(_ frames: [KeptFrame], cap: Int, config: PickerConfig,
                            difference: (FrameSample, FrameSample) -> Difference) -> (kept: [KeptFrame], removed: [Int]) {
@@ -18,6 +19,7 @@ public enum CapFitter {
         var next = Array(1...last + 1)
 
         func cost(_ i: Int) -> Double {
+            if frames[i].pinned { return .infinity }
             let p = previous[i], n = next[i]
             func d(_ a: Int, _ b: Int) -> Double { difference(frames[a].sample, frames[b].sample).fraction }
             return d(p, i) + d(i, n) - d(p, n)
@@ -40,6 +42,8 @@ public enum CapFitter {
                 if costs[i] < costs[cheapest] { cheapest = i }
                 i = next[i]
             }
+            // Only pinned frames are left between the first and the last.
+            if costs[cheapest] == .infinity { break }
 
             let p = previous[cheapest], n = next[cheapest]
             frames[p].actions.append(contentsOf: frames[cheapest].actions)

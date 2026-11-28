@@ -501,4 +501,276 @@ struct FramePickerTests {
         #expect(result.frames.last?.frameIndex == 5)
         #expect(result.candidateCount == 6)
     }
+
+    // MARK: - Frames saved by hand (spec §5.3)
+
+    /// One tile: a tooltip, under the keep bar, so the picker alone never keeps it.
+    let tooltip: [Int: UInt8] = [100: 90]
+
+    func outputs(_ harness: PickerHarness, after count: Int) -> [PickerOutput] {
+        harness.outputs.dropFirst(count).map(\.output)
+    }
+
+    @Test func tooltipAloneIsNeverKept() {
+        var (scene, harness) = start()
+        harness.frame(scene.frame(at: 1.0, set: tooltip))
+        harness.run(until: 5)
+        #expect(harness.picker.keptFrames.map(\.frameIndex) == [0])
+    }
+
+    @Test func saveKeepsTheLatestFrameAtOnce() {
+        var (scene, harness) = start()
+        harness.frame(scene.frame(at: 1.0, set: tooltip))
+        let before = harness.outputs.count
+        harness.event(event(1.01, .saveFrame))
+
+        #expect(outputs(harness, after: before) == [.persist(frameIndex: 1), .saved(frameIndex: 1)])
+        #expect(harness.outputs.last?.time == 1.01)   // at the event, with no tick and no settle wait
+        let kept = harness.picker.keptFrames
+        #expect(kept.map(\.frameIndex) == [0, 1])
+        #expect(kept[1].reason == .manual)
+        #expect(kept[1].pinned)
+        #expect(kept[1].actions == [])
+        #expect(!kept[0].pinned)
+    }
+
+    @Test func saveTwiceOnTheSameScreenKeepsOneFrame() {
+        var (scene, harness) = start()
+        harness.frame(scene.frame(at: 1.0, set: tooltip))
+        harness.event(event(1.01, .saveFrame))
+        let before = harness.outputs.count
+        harness.event(event(1.3, .saveFrame))
+
+        #expect(harness.picker.keptFrames.count == 2)
+        #expect(outputs(harness, after: before) == [.saved(frameIndex: 1)])
+    }
+
+    /// The capture delivers a new frame for a change too small to see, such as a pointer nudge. A second
+    /// save on what is the same screen pins the frame already kept.
+    @Test func saveOnAnUnchangedScreenWithANewFrameKeepsOneFrame() {
+        var (scene, harness) = start()
+        harness.frame(scene.frame(at: 1.0, set: tooltip))
+        harness.event(event(1.01, .saveFrame))
+        harness.frame(scene.frame(at: 1.5))   // frame 2, the same pixels as frame 1
+        let before = harness.outputs.count
+        harness.event(event(1.6, .saveFrame))
+
+        #expect(harness.picker.keptFrames.map(\.frameIndex) == [0, 1])
+        #expect(outputs(harness, after: before) == [.saved(frameIndex: 1)])
+    }
+
+    @Test func saveOnAScreenLikeTheStartPinsTheStart() {
+        var (scene, harness) = start()
+        harness.frame(scene.frame(at: 1.0))
+        let before = harness.outputs.count
+        harness.event(event(1.1, .saveFrame))
+
+        #expect(harness.picker.keptFrames.map(\.frameIndex) == [0])
+        #expect(harness.picker.keptFrames[0].pinned)
+        #expect(outputs(harness, after: before) == [.saved(frameIndex: 0)])
+    }
+
+    @Test func saveOnTheLastKeptFramePinsIt() {
+        var (_, harness) = start()
+        let before = harness.outputs.count
+        harness.event(event(0.5, .saveFrame))
+
+        #expect(outputs(harness, after: before) == [.saved(frameIndex: 0)])
+        let kept = harness.picker.keptFrames
+        #expect(kept.count == 1)
+        #expect(kept[0].pinned)
+        #expect(kept[0].reason == .start)
+    }
+
+    @Test func saveBeforeTheFirstFramePinsTheFirstFrame() {
+        var scene = SceneBuilder()
+        var harness = PickerHarness(geometry: scene.geometry)
+        harness.event(event(0.0, .saveFrame))
+        #expect(harness.outputs.isEmpty)
+
+        harness.frame(scene.frame(at: 0.05))
+        #expect(harness.picker.keptFrames.count == 1)
+        #expect(harness.picker.keptFrames[0].pinned == true)
+        // The save is confirmed when it happens.
+        #expect(harness.outputs.map(\.output) == [.persist(frameIndex: 0), .saved(frameIndex: 0)])
+
+        // Only the first frame: the next one is kept as usual.
+        harness.frame(scene.frame(at: 1.0, set: .tiles(0..<12)))
+        harness.run(until: 2)
+        #expect(harness.picker.keptFrames.map(\.pinned) == [true, false])
+    }
+
+    /// Hands-free: pressing the trigger can hide a tooltip, so the frame on screen at trigger-down is the
+    /// one a save keeps (spec §3.1).
+    @Test func armedFrameIsTheOneSaved() {
+        var (scene, harness) = start()
+        harness.frame(scene.frame(at: 1.0, set: tooltip))
+        var before = harness.outputs.count
+        harness.event(event(1.02, .saveArmed))
+        #expect(outputs(harness, after: before) == [.persist(frameIndex: 1)])
+        #expect(harness.picker.keptFrames.count == 1)   // held, not kept
+
+        harness.frame(scene.frame(at: 1.1, set: [100: 200]))   // the tooltip is gone
+        before = harness.outputs.count
+        harness.event(event(1.2, .saveFrame))
+
+        #expect(outputs(harness, after: before) == [.saved(frameIndex: 1)])
+        let kept = harness.picker.keptFrames
+        #expect(kept.map(\.frameIndex) == [0, 1])
+        #expect(kept[1].pinned)
+        #expect(kept[1].reason == .manual)
+        #expect(kept[1].time == 1.0)
+    }
+
+    @Test func disarmDiscardsTheProvisionalFrame() {
+        var (scene, harness) = start()
+        harness.frame(scene.frame(at: 1.0, set: tooltip))
+        let before = harness.outputs.count
+        harness.event(event(1.02, .saveArmed))
+        harness.event(event(1.2, .saveDisarmed))
+
+        #expect(outputs(harness, after: before) == [.persist(frameIndex: 1), .discard(frameIndices: [1])])
+        #expect(harness.picker.keptFrames.count == 1)
+
+        // Nothing is left armed: a later save takes the frame on screen then.
+        harness.frame(scene.frame(at: 2.0, set: [101: 90]))
+        harness.event(event(2.1, .saveFrame))
+        #expect(harness.picker.keptFrames.map(\.frameIndex) == [0, 2])
+    }
+
+    @Test func armedFrameGoesInOrder() {
+        var (scene, harness) = start()
+        harness.frame(scene.frame(at: 1.0, set: tooltip))
+        harness.event(event(1.02, .saveArmed))
+        harness.frame(scene.frame(at: 1.1, set: .tiles(0..<12)))
+        harness.event(mouseDown(1.2))   // keeps frame 2, the screen the click happened on
+        #expect(harness.picker.keptFrames.map(\.frameIndex) == [0, 2])
+        harness.event(event(1.25, .saveFrame))
+
+        let kept = harness.picker.keptFrames
+        #expect(kept.map(\.frameIndex) == [0, 1, 2])
+        #expect(kept.map(\.pinned) == [false, true, false])
+        #expect(kept[1].actions == [])
+        #expect(kept[2].actions == [saveClick])
+    }
+
+    @Test func laterClicksAttachToASavedFrame() {
+        var (scene, harness) = start()
+        harness.frame(scene.frame(at: 1.0, set: tooltip))
+        harness.event(event(1.01, .saveFrame))
+        harness.event(mouseDown(1.5))
+        harness.event(mouseUp(1.55))
+        harness.run(until: 3)
+
+        let kept = harness.picker.keptFrames
+        #expect(kept.map(\.frameIndex) == [0, 1])
+        #expect(kept[1].actions == [saveClick])
+        #expect(kept[1].pinned)
+        #expect(kept[0].actions == [])
+    }
+
+    @Test func armingTheLastKeptFramePersistsNothing() {
+        var (_, harness) = start()
+        let before = harness.outputs.count
+        harness.event(event(0.5, .saveArmed))
+        harness.event(event(0.6, .saveDisarmed))
+        #expect(outputs(harness, after: before) == [])
+        #expect(harness.picker.keptFrames.count == 1)
+        #expect(!harness.picker.keptFrames[0].pinned)
+    }
+
+    /// The picker keeps the armed frame for its own reasons; letting go of the trigger must not delete it.
+    @Test func disarmLeavesAFrameThePickerKept() {
+        var (scene, harness) = start()
+        harness.frame(scene.frame(at: 1.0, set: .tiles(0..<12)))
+        harness.event(event(1.02, .saveArmed))
+        harness.run(until: 1.6)
+        #expect(harness.picker.keptFrames.map(\.frameIndex) == [0, 1])
+        let before = harness.outputs.count
+        harness.event(event(1.7, .saveDisarmed))
+        #expect(outputs(harness, after: before) == [])
+    }
+
+    /// Arming twice without letting go holds only the newer frame.
+    @Test func armingAgainLetsTheOlderFrameGo() {
+        var (scene, harness) = start()
+        harness.frame(scene.frame(at: 1.0, set: tooltip))
+        harness.event(event(1.02, .saveArmed))
+        harness.frame(scene.frame(at: 1.5, set: [101: 90]))
+        let before = harness.outputs.count
+        harness.event(event(1.6, .saveArmed))
+        #expect(outputs(harness, after: before) == [.discard(frameIndices: [1]), .persist(frameIndex: 2)])
+        harness.event(event(1.7, .saveArmed))   // the same frame again: nothing more
+        #expect(outputs(harness, after: before).count == 2)
+    }
+
+    /// The pool trim deletes the pixels of the frames it removes. If the armed frame was kept and then
+    /// trimmed away, a save falls back to the frame on screen rather than keep a frame with no pixels.
+    @Test func armedFrameLostToATrimFallsBackToTheLatest() {
+        var config = PickerConfig()
+        config.candidatePoolLimit = 3
+        config.candidatePoolTrimTo = 2
+        var scene = SceneBuilder()
+        var harness = PickerHarness(geometry: scene.geometry, config: config)
+        harness.frame(scene.frame(at: 0))
+        harness.frame(scene.frame(at: 1.0, set: .tiles(0..<12)))
+        harness.event(event(1.02, .saveArmed))
+        harness.frame(scene.frame(at: 2.0, set: .tiles(12..<24)))
+        harness.frame(scene.frame(at: 3.0, set: .tiles(24..<36)))
+        harness.run(until: 3.6)
+        #expect(harness.picker.keptFrames.map(\.frameIndex) == [0, 3])   // frames 1 and 2 were trimmed
+
+        let before = harness.outputs.count
+        harness.event(event(4.0, .saveFrame))
+        #expect(outputs(harness, after: before) == [.saved(frameIndex: 3)])
+        #expect(harness.picker.keptFrames.map(\.frameIndex) == [0, 3])
+        #expect(harness.picker.keptFrames[1].pinned)
+    }
+
+    @Test func poolTrimKeepsPinnedFrames() {
+        var config = PickerConfig()
+        config.candidatePoolLimit = 6
+        config.candidatePoolTrimTo = 3
+        var scene = SceneBuilder()
+        var harness = PickerHarness(geometry: scene.geometry, config: config)
+        harness.frame(scene.frame(at: 0))
+        harness.frame(scene.frame(at: 0.5, set: tooltip))
+        harness.event(event(0.51, .saveFrame))
+        for i in 1...5 {
+            harness.frame(scene.frame(at: Double(i), set: .tiles((i - 1) * 12..<i * 12)))
+        }
+        harness.run(until: 6)
+
+        let kept = harness.picker.keptFrames
+        #expect(kept.count == 3)
+        #expect(kept.map(\.frameIndex).contains(1))
+        #expect(kept.first { $0.frameIndex == 1 }?.pinned == true)
+        let discarded = harness.outputs.flatMap { entry -> [Int] in
+            if case .discard(let indices) = entry.output { return indices }
+            return []
+        }
+        #expect(!discarded.contains(1))
+    }
+
+    /// Review focus: more saved frames than Max frames. All of them reach the result.
+    @Test func savedFramesSurviveTheCap() {
+        var config = PickerConfig()
+        config.maxFrames = 3
+        var scene = SceneBuilder()
+        var harness = PickerHarness(geometry: scene.geometry, config: config)
+        harness.frame(scene.frame(at: 0))
+        for i in 1...6 {
+            harness.frame(scene.frame(at: Double(i), set: [100 + i: 90]))
+            harness.event(event(Double(i) + 0.01, .saveFrame))
+        }
+        // An unsaved frame among them is still capped away.
+        harness.frame(scene.frame(at: 7, set: .tiles(0..<12)))
+        harness.frame(scene.frame(at: 8, set: .tiles(12..<24)))
+        harness.stop(at: 10)
+
+        let result = harness.picker.result()
+        #expect(result.frames.map(\.frameIndex) == [0, 1, 2, 3, 4, 5, 6, 8])
+        #expect(result.frames.filter(\.pinned).count == 6)
+        #expect(result.candidateCount == 9)
+    }
 }

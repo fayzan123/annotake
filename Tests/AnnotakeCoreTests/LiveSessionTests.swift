@@ -133,6 +133,72 @@ struct LiveSessionTests {
         #expect(last?.reason == .click)
     }
 
+    // MARK: - Frames saved by hand
+
+    @Test func saveSurfacesAsSaved() {
+        var scene = SceneBuilder()
+        var live = LiveSession(geometry: scene.geometry, initialContext: context)
+        _ = live.receive(scene.frame(at: 0.0))
+        _ = live.receive(scene.frame(at: 1.0, set: [100: 90]))
+        #expect(live.candidateCount == 1)
+
+        let outputs = live.receive(InputEvent(time: 1.01, kind: .saveFrame))
+        #expect(outputs.filter { !$0.isTook } == [
+            .persist(frameIndex: 1, reason: .manual, at: 1.01),
+            .saved(frameIndex: 1, at: 1.01),
+        ])
+        #expect(live.candidateCount == 2)
+
+        // A second save on the same frame is confirmed again, and adds nothing.
+        let again = live.receive(InputEvent(time: 1.2, kind: .saveFrame))
+        #expect(again.filter { !$0.isTook } == [.saved(frameIndex: 1, at: 1.2)])
+        #expect(live.candidateCount == 2)
+    }
+
+    /// A frame held at trigger-down isn't a kept frame until the save: the pill's count waits for it.
+    @Test func armedFrameCountsOnlyOnceSaved() {
+        var scene = SceneBuilder()
+        var live = LiveSession(geometry: scene.geometry, initialContext: context)
+        _ = live.receive(scene.frame(at: 0.0))
+        _ = live.receive(scene.frame(at: 1.0, set: [100: 90]))
+
+        let armed = live.receive(InputEvent(time: 1.1, kind: .saveArmed))
+        #expect(armed.filter { !$0.isTook } == [.persist(frameIndex: 1, reason: .manual, at: 1.1)])
+        #expect(live.candidateCount == 1)
+
+        let disarmed = live.receive(InputEvent(time: 1.2, kind: .saveDisarmed))
+        #expect(disarmed.filter { !$0.isTook } == [.discard(frameIndices: [1], at: 1.2)])
+        #expect(live.candidateCount == 1)
+
+        _ = live.receive(InputEvent(time: 1.3, kind: .saveArmed))
+        let saved = live.receive(InputEvent(time: 1.4, kind: .saveFrame))
+        #expect(saved.filter { !$0.isTook } == [.saved(frameIndex: 1, at: 1.4)])
+        #expect(live.candidateCount == 2)
+    }
+
+    /// What a live session took, replayed, picks the same frames: saves included.
+    @Test func recordingWithSavesReplaysIdentically() throws {
+        let scene = Scenes.savedTooltip()
+        var live = LiveSession(geometry: scene.geometry, initialContext: scene.initialContext)
+        var outputs: [LiveSession.Output] = []
+        for item in scene.mergedItems {
+            switch item {
+            case .frame(let frame): outputs += live.receive(frame)
+            case .event(let event): outputs += live.receive(event)
+            }
+        }
+        outputs += live.stop(at: scene.stopTime)
+        try #require(finish(&live, outputs: &outputs))
+
+        let recorded = RawSession(geometry: scene.geometry, initialContext: scene.initialContext,
+                                  frames: outputs.tookFrames, events: outputs.tookEvents,
+                                  stopTime: try #require(live.stopTime))
+        #expect(recorded.events.map(\.kind) == [.saveArmed, .saveFrame, .saveArmed, .saveDisarmed])
+        #expect(SessionReplayer.run(recorded).result == live.result())
+        #expect(live.result() == SessionReplayer.run(scene).result)
+        #expect(outputs.contains(.saved(frameIndex: 1, at: 1.7)))
+    }
+
     @Test(arguments: 1...20)
     func recordingReplaysIdentically(seed: Int) throws {
         enum Call {
@@ -231,8 +297,17 @@ extension [LiveSession.Output] {
         filter {
             switch $0 {
             case .tookFrame, .tookEvent: true
-            case .persist, .discard: false
+            case .persist, .discard, .saved: false
             }
+        }
+    }
+}
+
+extension LiveSession.Output {
+    var isTook: Bool {
+        switch self {
+        case .tookFrame, .tookEvent: true
+        case .persist, .discard, .saved: false
         }
     }
 }

@@ -118,4 +118,46 @@ struct CapFitterTests {
         let both = SceneBuilder.keptStub(index: 0, time: 0, actions: [.pressedShortcut("⌘S"), switched], reason: .scroll)
         #expect(CapFitter.bonus(for: both, config: config) == 0.30)
     }
+
+    // MARK: - Pinned frames (spec §5.5)
+
+    func pinning(_ indices: Set<Int>, in frames: [KeptFrame]) -> [KeptFrame] {
+        frames.map { frame in
+            var frame = frame
+            frame.pinned = indices.contains(frame.frameIndex)
+            return frame
+        }
+    }
+
+    @Test func pinnedFramesAreNeverRemoved() {
+        // Every frame is identical to its neighbours, so nothing but the pin protects 3 and 6.
+        let input = pinning([3, 6], in: frames(at: (0..<10).map(Double.init)))
+        let (kept, removed) = CapFitter.fit(input, cap: 4, config: config, difference: lookup([:]))
+        #expect(kept.map(\.frameIndex) == [0, 3, 6, 9])
+        #expect(removed.sorted() == [1, 2, 4, 5, 7, 8])
+    }
+
+    @Test func morePinnedThanTheCapKeepsThemAll() {
+        let input = pinning(Set(1...6), in: frames(at: (0..<8).map(Double.init)))
+        let (kept, removed) = CapFitter.fit(input, cap: 4, config: config, difference: lookup([:]))
+        #expect(kept == input)
+        #expect(removed == [])
+    }
+
+    /// The unpinned frames go first, and then the fitter stops above the cap.
+    @Test func pinnedFramesAboveTheCapLeaveNoUnpinnedInterior() {
+        let input = pinning([1, 3, 5], in: frames(at: (0..<8).map(Double.init), actions: [2: [click(2)]]))
+        let (kept, removed) = CapFitter.fit(input, cap: 2, config: config, difference: lookup([:]))
+        #expect(kept.map(\.frameIndex) == [0, 1, 3, 5, 7])
+        #expect(removed.sorted() == [2, 4, 6])
+        // A removed frame's actions still merge into the frame before it; the pin doesn't move.
+        #expect(kept[1].actions == [click(2)])
+        #expect(kept.map(\.pinned) == [false, true, true, true, false])
+    }
+
+    @Test func pinnedFirstOrLastChangesNothing() {
+        let input = pinning([0, 3], in: frames(at: [0, 1, 2, 3]))
+        let (kept, _) = CapFitter.fit(input, cap: 2, config: config, difference: lookup([:]))
+        #expect(kept.map(\.frameIndex) == [0, 3])
+    }
 }

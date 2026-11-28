@@ -18,6 +18,12 @@ public struct FramePicker: Sendable {
         var last: TimeInterval
     }
 
+    /// The frame on screen when the trigger went down in hands-free mode, with the context it had.
+    private struct Armed {
+        var sample: FrameSample
+        var context: FrameContext
+    }
+
     private let config: PickerConfig
     private let contextSource: ContextSource
     private var tracker: ChangeTracker
@@ -34,6 +40,11 @@ public struct FramePicker: Sendable {
     /// a typing run, a commit, or a switch. A settled frame that differs from it clears the low bar,
     /// which catches a change right under a pointer that stayed put (spec §5.3).
     private var inputBaseline: FrameSample?
+    /// Held for a save that may follow (spec §3.1). Its pixels are saved for as long as it is set: by the
+    /// persist that arming emitted, or because it is a kept frame.
+    private var armed: Armed?
+    /// A save arrived before the first frame, which it pins.
+    private var pinFirst = false
     private var stopAt: TimeInterval?
     private var finished = false
     private var candidateCount = 0
@@ -52,6 +63,9 @@ public struct FramePicker: Sendable {
     /// Candidates so far.
     public var keptFrames: [KeptFrame] { kept }
 
+    /// How many frames have been kept, counting those since trimmed away: the pill's count.
+    public var keptCount: Int { candidateCount }
+
     public mutating func ingest(_ frame: FrameSample) -> [PickerOutput] {
         guard !finished else { return [] }
         let change = tracker.observe(frame, previous: latest, countTowardBusy: scroll == nil)
@@ -59,9 +73,14 @@ public struct FramePicker: Sendable {
         latest = frame
 
         if kept.isEmpty {
-            let out = keep(frame, .start)
+            var out = keep(frame, .start)
             kept[0].actions += buffered
             buffered = []
+            if pinFirst {
+                pinFirst = false
+                kept[0].pinned = true
+                out.append(.saved(frameIndex: frame.index))
+            }
             return out
         }
         if pending == nil && stopAt == nil {
@@ -112,8 +131,12 @@ public struct FramePicker: Sendable {
         case .titleChanged(let window):
             context.window = window
             return []
-        case .saveArmed, .saveFrame, .saveDisarmed:
-            return []
+        case .saveArmed:
+            return arm()
+        case .saveDisarmed:
+            return disarm()
+        case .saveFrame:
+            return save()
         }
     }
 
@@ -300,20 +323,83 @@ public struct FramePicker: Sendable {
         kept[last].actions.append(action)
     }
 
+    // MARK: - Frames saved by hand (spec §5.3)
+
+    private func isKept(_ frameIndex: Int) -> Bool {
+        kept.contains { $0.frameIndex == frameIndex }
+    }
+
+    /// Holds the frame on screen, saving its pixels now: by the time the save key follows, a newer frame
+    /// may have replaced it, and only the latest frame's pixels can still be saved.
+    private mutating func arm() -> [PickerOutput] {
+        guard let latest else { return [] }
+        if armed?.sample.index == latest.index { return [] }
+        var out = disarm()
+        armed = Armed(sample: latest, context: context)
+        if !isKept(latest.index) {
+            out.append(.persist(frameIndex: latest.index))
+        }
+        return out
+    }
+
+    /// Lets the held frame go. Its pixels are deleted unless the picker kept the frame meanwhile.
+    private mutating func disarm() -> [PickerOutput] {
+        guard let held = armed else { return [] }
+        armed = nil
+        return isKept(held.sample.index) ? [] : [.discard(frameIndices: [held.sample.index])]
+    }
+
+    /// Keeps and pins the held frame, or else the latest one, at once: a tooltip can vanish in the time
+    /// a settle takes.
+    private mutating func save() -> [PickerOutput] {
+        let held = armed
+        armed = nil
+        guard let target = held?.sample ?? latest else {
+            pinFirst = true
+            return []
+        }
+        if let position = kept.firstIndex(where: { $0.frameIndex == target.index }) {
+            kept[position].pinned = true
+            return [.saved(frameIndex: target.index)]
+        }
+        // In frame order: an armed frame can be older than frames kept since.
+        let position = kept.firstIndex { $0.frameIndex > target.index } ?? kept.count
+        // The same screen as the kept frame before it, in a newer frame: pin that one, with no duplicate.
+        // Only an identical signature counts. The picker's own measure ignores the tiles under a pointer
+        // that moved, and a tooltip can sit right there.
+        if position > 0, kept[position - 1].sample.signature == target.signature {
+            kept[position - 1].pinned = true
+            let out: [PickerOutput] = held == nil ? [] : [.discard(frameIndices: [target.index])]
+            return out + [.saved(frameIndex: kept[position - 1].frameIndex)]
+        }
+        kept.insert(KeptFrame(sample: target, context: held?.context ?? context, actions: [], reason: .manual,
+                              pinned: true), at: position)
+        candidateCount += 1
+        // Arming already saved a held frame's pixels.
+        var out: [PickerOutput] = held == nil ? [.persist(frameIndex: target.index)] : []
+        out.append(.saved(frameIndex: target.index))
+        return out + trimPool()
+    }
+
     // MARK: - Keeping
 
     private mutating func keep(_ frame: FrameSample, _ reason: KeepReason) -> [PickerOutput] {
         kept.append(KeptFrame(sample: frame, context: context, actions: [], reason: reason))
         candidateCount += 1
-        var out: [PickerOutput] = [.persist(frameIndex: frame.index)]
-        if kept.count > config.candidatePoolLimit {
-            let fitted = CapFitter.fit(kept, cap: config.candidatePoolTrimTo, config: config,
-                                       difference: tracker.settledDifference)
-            kept = fitted.kept
-            if !fitted.removed.isEmpty {
-                out.append(.discard(frameIndices: fitted.removed))
-            }
+        return [.persist(frameIndex: frame.index)] + trimPool()
+    }
+
+    /// Trims the candidate pool once it grows past its limit. Pinned frames stay.
+    private mutating func trimPool() -> [PickerOutput] {
+        guard kept.count > config.candidatePoolLimit else { return [] }
+        let fitted = CapFitter.fit(kept, cap: config.candidatePoolTrimTo, config: config,
+                                   difference: tracker.settledDifference)
+        kept = fitted.kept
+        guard !fitted.removed.isEmpty else { return [] }
+        // The trim deletes the removed frames' pixels, so a held frame among them can't be saved any more.
+        if let held = armed, fitted.removed.contains(held.sample.index) {
+            armed = nil
         }
-        return out
+        return [.discard(frameIndices: fitted.removed)]
     }
 }

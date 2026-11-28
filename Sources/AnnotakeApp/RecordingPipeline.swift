@@ -306,6 +306,8 @@ final class RecordingPipeline: @unchecked Sendable {
                 writer.async {
                     for url in urls { try? FileManager.default.removeItem(at: url) }
                 }
+            case .saved:
+                break
             }
         }
         let count = live.candidateCount
