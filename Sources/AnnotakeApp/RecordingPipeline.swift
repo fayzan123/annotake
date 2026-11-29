@@ -49,8 +49,10 @@ final class RecordingPipeline: @unchecked Sendable {
         /// An area recording: the part of the display to capture, in points relative to it. Nil for a whole
         /// screen or a window.
         var sourceRect: CGRect? = nil
-        /// Whether the picker looks only under the stream's dirty rects. False for an area: nobody has measured
-        /// whether those are relative to the area or to the display (area design §5).
+        /// Whether the picker gets the stream's dirty rects as they come. False for an area, whose rects are used
+        /// only on the frames they account for (`accountsFor`), and replaced by the whole frame on the rest. At
+        /// Checkpoint 7 they were relative to the area, but only one display and one scale were seen (area
+        /// design §11.4).
         var trustsDirtyRects = true
         /// The crop's minimum caption and marker sizes on every frame. True for an area, whose frames can be as
         /// narrow as a crop (area design §4.5).
@@ -65,9 +67,13 @@ final class RecordingPipeline: @unchecked Sendable {
 
     static let sessionFolderName = "session"
     static let logInterval: TimeInterval = 1
-    /// An area recording logs the stream's own dirty rects for this many frames, so a look at the log tells
-    /// whether macOS reports them relative to the area.
+    /// An area recording logs the stream's own dirty rects for this many frames, and whether each frame's were
+    /// used, so a look at the log tells how macOS reports them.
     static let areaDirtyRectsLoggedFrames = 20
+    /// How far a rect's edge can blend into the next tile when the stream scales the area down, in pixels.
+    static let dirtyRectBleed = 2
+    /// The picker's own measure of a changed tile.
+    static let tileChangeThreshold = PickerConfig().tileChangeThreshold
     private static let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
 
     /// Time zero for every stamp, in `ProcessInfo.systemUptime` seconds.
@@ -99,6 +105,8 @@ final class RecordingPipeline: @unchecked Sendable {
     private var reportedCandidates = 0
     private var logWindow = LogWindow()
     private var windowTitle: RecordedWindowTitle
+    /// The frame before this one, to check an area's dirty rects against.
+    private var previousSignature: FrameSignature?
 
     var onCandidateCount: (@MainActor @Sendable (Int) -> Void)?
     /// A frame was saved by hand (spec §5.3). Called after `onCandidateCount`, so the count is already new.
@@ -138,11 +146,31 @@ final class RecordingPipeline: @unchecked Sendable {
         trusted ? reported : [PixelRect(x: 0, y: 0, width: output.width, height: output.height)]
     }
 
-    /// "area dirty rects: frame 3: 300×40 at (10, 20), 1240×620 at (0, 0)". Rects are in capture pixels as
-    /// the stream gave them, top-left origin.
-    static func areaDirtyRectsLine(frame: Int, rects: [PixelRect]) -> String {
+    /// Whether the stream's rects cover every tile that changed since the frame before, each rect grown by
+    /// `dirtyRectBleed`. Rects in another coordinate space or unit don't, and then the frame counts as wholly
+    /// dirty, so the picker never looks past a change because of a rect it shouldn't have believed. False with no
+    /// frame before, or one of another size.
+    static func accountsFor(reported: [PixelRect], signature: FrameSignature, previous: FrameSignature?,
+                            grid: TileGrid) -> Bool {
+        guard let previous, previous.tileCount == signature.tileCount, signature.tileCount == grid.count else {
+            return false
+        }
+        var covered = Set<Int>()
+        for rect in reported where !rect.isEmpty {
+            covered.formUnion(grid.tiles(intersecting: PixelRect(
+                x: rect.x - dirtyRectBleed, y: rect.y - dirtyRectBleed,
+                width: rect.width + 2 * dirtyRectBleed, height: rect.height + 2 * dirtyRectBleed)))
+        }
+        return !(0..<signature.tileCount).contains { tile in
+            !covered.contains(tile) && signature.differs(from: previous, tile: tile, threshold: tileChangeThreshold)
+        }
+    }
+
+    /// "area dirty rects: frame 3: 300×40 at (10, 20), 1240×620 at (0, 0); used". Rects are in capture pixels
+    /// as the stream gave them, top-left origin. `used`: the picker got them; otherwise it got the whole frame.
+    static func areaDirtyRectsLine(frame: Int, rects: [PixelRect], used: Bool) -> String {
         let list = rects.map { "\($0.width)×\($0.height) at (\($0.x), \($0.y))" }.joined(separator: ", ")
-        return "area dirty rects: frame \(frame): \(rects.isEmpty ? "none" : list)"
+        return "area dirty rects: frame \(frame): \(rects.isEmpty ? "none" : list); \(used ? "used" : "whole frame")"
     }
 
     /// The current mapping from global points to output pixels. Safe from any thread.
@@ -305,11 +333,16 @@ final class RecordingPipeline: @unchecked Sendable {
         currentStats.signatureMillisecondsMax = max(currentStats.signatureMillisecondsMax, milliseconds)
         // The log keeps what the stream reported; the picker gets what the recording trusts.
         logWindow.note(signature, dirtyRects: captured.dirtyRects)
+        // An area's rects are believed only on a frame they account for.
+        let accounted = !configuration.trustsDirtyRects && Self.accountsFor(
+            reported: captured.dirtyRects, signature: signature, previous: previousSignature,
+            grid: configuration.geometry.grid)
+        previousSignature = signature
         if !configuration.trustsDirtyRects, captured.index < Self.areaDirtyRectsLoggedFrames {
-            log(Self.areaDirtyRectsLine(frame: captured.index, rects: captured.dirtyRects))
+            log(Self.areaDirtyRectsLine(frame: captured.index, rects: captured.dirtyRects, used: accounted))
         }
         let dirtyRects = Self.dirtyRects(captured.dirtyRects, output: configuration.mapping.output,
-                                         trusted: configuration.trustsDirtyRects)
+                                         trusted: configuration.trustsDirtyRects || accounted)
 
         pixels.put(captured.pixelBuffer, frameIndex: captured.index)
         // Read as the frame arrives, so the frame's line 2 has the title it shows.

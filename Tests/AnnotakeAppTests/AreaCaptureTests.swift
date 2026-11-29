@@ -14,8 +14,7 @@ struct AreaCaptureTests {
 
     // MARK: - Dirty rects
 
-    /// Nobody has measured what the stream's dirty rects look like with a source rect set, so an area recording
-    /// treats the whole frame as dirty on every frame.
+    /// Rects that aren't trusted become the whole frame, whatever was reported.
     @Test func untrustedDirtyRectsAreTheWholeFrame() {
         let reported = [PixelRect(x: 10, y: 20, width: 30, height: 40), PixelRect(x: 900, y: 900, width: 5, height: 5)]
         #expect(RecordingPipeline.dirtyRects(reported, output: Self.output, trusted: false) == Self.whole)
@@ -30,13 +29,88 @@ struct AreaCaptureTests {
         #expect(RecordingPipeline.dirtyRects([], output: Self.output, trusted: true) == [])
     }
 
-    /// Frames run through the picker as the pipeline runs them: each frame's reported rects go through
-    /// `RecordingPipeline.dirtyRects` first.
+    // MARK: - Rects that account for the frame (Checkpoint 7: area design §11.4)
+
+    static let grid = CaptureGeometry(outputWidth: 640, outputHeight: 384, pixelsPerPoint: 1).grid
+
+    /// A 640 × 384 frame's signature with these tiles changed from the plain one.
+    static func signature(changed tiles: [Int]) -> FrameSignature {
+        var signature = FrameSignature(tileCount: grid.count)
+        for tile in tiles { signature.setTile(tile, to: 30) }
+        return signature
+    }
+
+    static func rect(ofTile tile: Int) -> PixelRect {
+        PixelRect(x: (tile % grid.columns) * grid.tileSize, y: (tile / grid.columns) * grid.tileSize,
+                  width: grid.tileSize, height: grid.tileSize)
+    }
+
+    func accounts(_ reported: [PixelRect], changed: [Int], previous: FrameSignature? = signature(changed: [])) -> Bool {
+        RecordingPipeline.accountsFor(reported: reported, signature: Self.signature(changed: changed),
+                                      previous: previous, grid: Self.grid)
+    }
+
+    /// An area recording uses the stream's rects on a frame only when they cover every tile that changed since the
+    /// frame before. Rects that are relative to the display, or in another unit, don't, and the frame is whole.
+    @Test func rectsOverEveryChangedTileAccountForTheFrame() {
+        #expect(accounts([Self.rect(ofTile: 45), Self.rect(ofTile: 46)], changed: [45, 46]))
+        // One rect over both, and rects that cover more than changed.
+        #expect(accounts([PixelRect(x: 0, y: 0, width: 640, height: 384)], changed: [45, 46]))
+        #expect(accounts([Self.rect(ofTile: 45), Self.rect(ofTile: 46), Self.rect(ofTile: 200)], changed: [45]))
+        // A caret: 2 px wide, inside its tile.
+        let caret = PixelRect(x: Self.rect(ofTile: 45).x + 10, y: Self.rect(ofTile: 45).y, width: 2, height: 32)
+        #expect(accounts([caret], changed: [45]))
+    }
+
+    @Test func rectsThatMissAChangedTileDoNot() {
+        #expect(!accounts([Self.rect(ofTile: 45)], changed: [45, 46 + 40]))
+        #expect(!accounts([Self.rect(ofTile: 0)], changed: [45]))
+        #expect(!accounts([], changed: [45]), "nothing reported, something changed")
+        // The same rects, as they would come relative to a display the area sits 546 points into.
+        let shifted = [45, 46].map { tile -> PixelRect in
+            var rect = Self.rect(ofTile: tile)
+            rect.x += 546
+            rect.y += 212
+            return rect
+        }
+        #expect(!accounts(shifted, changed: [45, 46]))
+        // Empty rects cover nothing: the first frame's one rect is 0 × 0 (Checkpoint 7's log).
+        #expect(!accounts([PixelRect(x: 0, y: 0, width: 0, height: 0)], changed: [45]))
+    }
+
+    /// With no frame before it there is nothing to check against, so the first frame is whole.
+    @Test func theFirstFrameIsNeverAccountedFor() {
+        #expect(!accounts([PixelRect(x: 0, y: 0, width: 640, height: 384)], changed: [45], previous: nil))
+        #expect(!accounts([], changed: [], previous: nil))
+        // Nor is a frame of another size.
+        #expect(!accounts([Self.rect(ofTile: 45)], changed: [45], previous: FrameSignature(tileCount: 12)))
+    }
+
+    /// A frame where nothing changed is accounted for by any rects, even none: there is nothing to miss.
+    @Test func anUnchangedFrameIsAccountedFor() {
+        #expect(accounts([], changed: []))
+        #expect(accounts([Self.rect(ofTile: 3)], changed: []))
+    }
+
+    /// When the stream scales the area down, a redrawn rect's edge blends a pixel or two into the next tile. A rect
+    /// whose last pixel is within 2 px of a changed tile still accounts for it; one further away doesn't.
+    @Test func aRectsEdgeMayBleedTwoPixels() {
+        #expect(RecordingPipeline.dirtyRectBleed == 2)
+        let tile = Self.rect(ofTile: 45)   // x 160..<192
+        let near = PixelRect(x: tile.x - 40, y: tile.y, width: 39, height: 32)      // last pixel 158: 2 px from 160
+        let far = PixelRect(x: tile.x - 40, y: tile.y, width: 38, height: 32)       // last pixel 157: 3 px from 160
+        #expect(accounts([near], changed: [45]))
+        #expect(!accounts([far], changed: [45]))
+    }
+
+    /// Frames run through the picker as the pipeline runs them: each frame's reported rects are checked against the
+    /// frame, then go through `RecordingPipeline.dirtyRects`.
     struct Run {
         var scene: SyntheticScene
         var live: LiveSession
         let output: OutputSize
         let trusted: Bool
+        private var previous: FrameSignature?
 
         init(width: Int = 640, height: Int = 384, trusted: Bool) {
             scene = SyntheticScene(width: width, height: height)
@@ -46,13 +120,18 @@ struct AreaCaptureTests {
             self.trusted = trusted
         }
 
-        /// The next frame at `time`, after the ticks before it.
+        /// The next frame at `time`, after the ticks before it. `trusted` is the recording's own setting: false for
+        /// an area, whose rects are used only on frames they account for.
         mutating func send(at time: TimeInterval, set changes: [Int: UInt8], reported: [PixelRect]) {
             _ = live.advance(to: time - 0.01)
             let frame = scene.frame(at: time, set: changes, cursor: nil)
+            let accounted = !trusted && RecordingPipeline.accountsFor(
+                reported: reported, signature: frame.signature, previous: previous, grid: scene.geometry.grid)
+            previous = frame.signature
             _ = live.receive(FrameSample(
                 index: frame.index, time: frame.time, signature: frame.signature,
-                dirtyRects: RecordingPipeline.dirtyRects(reported, output: output, trusted: trusted), cursor: nil))
+                dirtyRects: RecordingPipeline.dirtyRects(reported, output: output, trusted: trusted || accounted),
+                cursor: nil))
         }
 
         mutating func stop(at time: TimeInterval) -> PickResult {
@@ -84,12 +163,13 @@ struct AreaCaptureTests {
     }
 
     /// The picker decides what to keep by comparing whole frames, so a wrong rect never hides a change from it. What
-    /// the rects feed is motion: with the whole frame dirty the picker sees the panel moving, waits for it to settle,
-    /// and keeps it open. (The plan expected the trusted run to miss the change; it keeps a wrong frame instead.)
+    /// the rects feed is motion. An area recording finds the wrong rects out, since they don't cover what changed,
+    /// takes the whole frame, sees the panel moving, waits for it to settle, and keeps it open. (The plan expected
+    /// the trusting run to miss the change; it keeps a wrong frame instead.)
     @Test func anAreaRecordingWaitsForTheChangeItsDirtyRectsMissed() {
         #expect(pickedWhileAPanelOpens(trusted: false) == [0, 10])
-        // The same scene with the stream's rects trusted sees no motion, and keeps the panel half open: frame 6.
-        // That is what proves the test.
+        // The same scene with the stream's rects trusted blindly sees no motion, and keeps the panel half open:
+        // frame 6. That is what proves the test.
         let trusted = pickedWhileAPanelOpens(trusted: true)
         #expect(trusted == [0, 6, 10])
         #expect(trusted.contains { (1...9).contains($0) })
@@ -108,12 +188,15 @@ struct AreaCaptureTests {
     }
 
     /// A caret blinking for 40 s in a field that has focus, with nothing else happening; `tiles` are the tiles it
-    /// covers. The stream reports it as it does on a screen: a thin, tall rect. Returns how many frames are picked.
-    func pickedWhileACaretBlinks(width: Int, height: Int, tiles: [Int], trusted: Bool) -> Int {
+    /// covers. The stream reports it as it does on a screen, a thin, tall rect, moved by `offset`: zero when the
+    /// rects are relative to the area, the area's place on its display when they're relative to that. Returns how
+    /// many frames are picked.
+    func pickedWhileACaretBlinks(width: Int, height: Int, tiles: [Int], trusted: Bool,
+                                 offset: (x: Int, y: Int) = (0, 0)) -> Int {
         var run = Run(width: width, height: height, trusted: trusted)
         let caret = tiles.map { tile -> PixelRect in
             let rect = run.scene.rect(ofTile: tile)
-            return PixelRect(x: rect.x + 10, y: rect.y, width: 2, height: rect.height)
+            return PixelRect(x: rect.x + 10 + offset.x, y: rect.y + offset.y, width: 2, height: rect.height)
         }
         run.send(at: 0, set: [:], reported: [])
         var on = false
@@ -125,25 +208,36 @@ struct AreaCaptureTests {
         return run.stop(at: 40).frames.count
     }
 
-    /// A known limit, found while building (area design, "Changes from planning and building"). The picker knows a
-    /// caret by its thin, tall dirty rect. With the whole frame dirty there is no such rect, so in a small area, where
-    /// one or two tiles are a large share of the frame, a blinking caret adds frames. At 1240 px wide it doesn't. When the stream's rects are known to be relative to the area and are used, the counts here become 1.
-    @Test func aBlinkingCaretInASmallAreaStillAddsFrames() {
+    /// The picker knows a caret by its thin, tall dirty rect. An area recording's rects are relative to the area
+    /// (Checkpoint 7's log), so they account for the blink, the picker gets them, and a caret adds no frame, however
+    /// small the area: only the start frame is kept. Before Checkpoint 7 the whole frame was dirty on every frame,
+    /// and these counts were 4, 20, 1, and 4.
+    @Test func aBlinkingCaretAddsNoFramesToAnAreaRecording() {
         // 416 × 224 px: a single form field. The caret covers one tile, then two.
-        #expect(pickedWhileACaretBlinks(width: 416, height: 224, tiles: [20], trusted: false) == 4)
-        #expect(pickedWhileACaretBlinks(width: 416, height: 224, tiles: [20, 33], trusted: false) == 20)
+        #expect(pickedWhileACaretBlinks(width: 416, height: 224, tiles: [20], trusted: false) == 1)
+        #expect(pickedWhileACaretBlinks(width: 416, height: 224, tiles: [20, 33], trusted: false) == 1)
         #expect(pickedWhileACaretBlinks(width: 800, height: 400, tiles: [20], trusted: false) == 1)
-        #expect(pickedWhileACaretBlinks(width: 800, height: 400, tiles: [20, 45], trusted: false) == 4)
-        #expect(pickedWhileACaretBlinks(width: 1240, height: 620, tiles: [20, 59], trusted: false) == 1)
-        // With the caret's rect trusted, as on a screen or window recording, it never adds one.
+        #expect(pickedWhileACaretBlinks(width: 800, height: 400, tiles: [20, 45], trusted: false) == 1)
+        // As on a screen or window recording, which trusts the rects outright.
         #expect(pickedWhileACaretBlinks(width: 416, height: 224, tiles: [20, 33], trusted: true) == 1)
     }
 
+    /// If macOS ever reports the rects relative to the display, they don't account for the blink, every frame is
+    /// whole, and the recording is no worse than before the rects were used: the caret adds frames in a small area,
+    /// and no change is missed.
+    @Test func rectsRelativeToTheDisplayFallBackToTheWholeFrame() {
+        #expect(pickedWhileACaretBlinks(width: 416, height: 224, tiles: [20, 33], trusted: false, offset: (546, 212)) == 20)
+        #expect(pickedWhileACaretBlinks(width: 416, height: 224, tiles: [20], trusted: false, offset: (64, 64)) == 4)
+    }
+
+    /// The log says, for the first frames, what the stream reported and whether the picker got it.
     @Test func theFirstFramesRawDirtyRectsAreLogged() {
         #expect(RecordingPipeline.areaDirtyRectsLine(
-            frame: 3, rects: [PixelRect(x: 10, y: 20, width: 300, height: 40), PixelRect(x: 0, y: 0, width: 1240, height: 620)])
-            == "area dirty rects: frame 3: 300×40 at (10, 20), 1240×620 at (0, 0)")
-        #expect(RecordingPipeline.areaDirtyRectsLine(frame: 0, rects: []) == "area dirty rects: frame 0: none")
+            frame: 3, rects: [PixelRect(x: 10, y: 20, width: 300, height: 40), PixelRect(x: 0, y: 0, width: 1240, height: 620)],
+            used: true)
+            == "area dirty rects: frame 3: 300×40 at (10, 20), 1240×620 at (0, 0); used")
+        #expect(RecordingPipeline.areaDirtyRectsLine(frame: 0, rects: [], used: false)
+            == "area dirty rects: frame 0: none; whole frame")
         #expect(RecordingPipeline.areaDirtyRectsLoggedFrames == 20)
     }
 
@@ -270,11 +364,16 @@ struct AreaCaptureTests {
         #expect(pipeline.contains("filter: filter, output: configuration.mapping.output, sourceRect: configuration.sourceRect,"))
     }
 
-    @Test func thePickerGetsTheWholeFrameForAnArea() throws {
+    @Test func thePickerGetsOnlyRectsTheFrameBearsOut() throws {
         let pipeline = try PillTextTests.sourceLines("Sources/AnnotakeApp/RecordingPipeline.swift")
+        let check = try #require(pipeline.firstIndex(of: "let accounted = !configuration.trustsDirtyRects && Self.accountsFor("),
+                                 "an area's rects are checked against the frame")
+        #expect(pipeline[check + 1] == "reported: captured.dirtyRects, signature: signature, previous: previousSignature,")
+        let remember = try #require(pipeline.firstIndex(of: "previousSignature = signature"))
         let rects = "let dirtyRects = Self.dirtyRects(captured.dirtyRects, output: configuration.mapping.output,"
         let start = try #require(pipeline.firstIndex(of: rects), "the frame's rects go through dirtyRects")
-        #expect(pipeline[start + 1] == "trusted: configuration.trustsDirtyRects)")
+        #expect(pipeline[start + 1] == "trusted: configuration.trustsDirtyRects || accounted)")
+        #expect(check < remember && remember < start, "checked against the frame before, then remembered")
         #expect(pipeline.contains("dirtyRects: dirtyRects, cursor: cursor)))"), "and the picker gets the result")
         #expect(!pipeline.contains("dirtyRects: captured.dirtyRects, cursor: cursor)))"))
         #expect(pipeline.contains("let options = configuration.renderOptions"))
