@@ -1,5 +1,6 @@
 // The page's module entry. boot.js has already set the theme; this wires the parts that respond to the visitor.
 import { acmeWindow, setAcme, stateAfter } from './acme.js';
+import { initAreaShot } from './area.js';
 import { initDemo } from './demo.js';
 import { initGate } from './gate.js';
 import { initLinkForm } from './linkform.js';
@@ -53,6 +54,9 @@ const gate = document.querySelector('.gate-wrap');
 if (gate) initGate(gate, { reducedMotion });
 const how = document.querySelector('section.how');
 if (how) initSteps(how, { reducedMotion });
+
+const shot = document.querySelector('section.control .shot');
+if (shot) initAreaShot(shot);
 
 const giant = document.querySelector('.giant[data-animate]');
 if (giant) playLogo(buildLogo(giant), { reducedMotion });

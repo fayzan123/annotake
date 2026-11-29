@@ -19,7 +19,7 @@ const TYPED = "dark mode doesn't stick after Save";
 const frames = n => `${n} frame${n === 1 ? '' : 's'}`;
 
 /** The menu bar: Acme's menus on the left, and Annotake's mark and the clock on the right. */
-function menubar(canvas) {
+export function menubar(canvas) {
   const bar = element('div', 'menubar');
   const menus = element('div', 'menus');
   menus.append(element('b', '', 'Acme'), ...['File', 'Edit', 'View', 'Window'].map(name => element('span', '', name)));
@@ -36,7 +36,7 @@ function menubar(canvas) {
 }
 
 /** An Acme window on the canvas at [x, y], `scale` times its own size. */
-function windowAt(canvas, at, scale) {
+export function windowAt(canvas, at, scale) {
   const win = element('div', 'win');
   place(win, at);
   win.style.setProperty('--s', String(scale));

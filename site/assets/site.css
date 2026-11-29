@@ -661,6 +661,7 @@ body::before {
 /* The film sizes itself to the window, so only the heading needs side padding. */
 .how { padding: 140px 0 40px; }
 .how h2,
+.control h2,
 .privacy h2,
 .final h2 { font-weight: 600; line-height: 1.04; letter-spacing: -0.03em; }
 .how h2 { margin-bottom: 48px; padding: 0 20px; text-align: center; font-size: clamp(34px, 4.2vw, 56px); }
@@ -883,6 +884,65 @@ body::before {
 }
 .appcard.gone { opacity: 0; transform: scale(.6); }
 
+/* ---------- Show only what matters: the area overlay, a still, beside three facts ---------- */
+
+.control {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 72px;
+  max-width: 1160px;
+  margin: 0 auto;
+  padding: 140px 32px 0;
+}
+.control h2 { font-size: clamp(34px, 4vw, 54px); }
+.control h2 span { display: block; color: var(--head-2); }
+
+/* The picture is 720 × 450 units, and 1 em is one unit: its font size follows its own width. */
+.shot-wrap { container-type: inline-size; }
+.shot {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 720 / 450;
+  overflow: hidden;
+  border-radius: 12px;
+  box-shadow: 0 0 0 1px var(--fd-edge), 0 24px 60px rgba(0, 0, 0, .12);
+  font-size: calc(100cqw / 720);
+  background: linear-gradient(155deg, var(--desk-1), var(--desk-2));
+}
+/* The area stays clear, and its shadow dims everything else in the picture by 45%, as the app's overlay does. */
+.shot .area {
+  position: absolute;
+  box-shadow: 0 0 0 2000em rgba(0, 0, 0, .45);
+  outline: max(1px, 1em) solid #FFFFFF;
+  outline-offset: calc(-1 * max(1px, 1em));
+}
+/* The label and the hint: the app's dark capsules with a light rim. */
+.shot .area-label { position: absolute; }
+.shot .area-label span,
+.shot .hint {
+  border-radius: 999px;
+  background: rgba(26, 26, 26, .92);
+  box-shadow: inset 0 0 0 max(1px, .08em) rgba(255, 255, 255, .3);
+  color: #FFFFFF;
+  font-family: system-ui, -apple-system, sans-serif;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.shot .area-label span { display: block; padding: 0 .8em; font-size: 10.5em; line-height: 2.1em; font-variant-numeric: tabular-nums; }
+.shot .hint { position: absolute; left: 50%; bottom: 2.2em; padding: 0 1.2em; font-size: 11.5em; line-height: 2.5em; transform: translateX(-50%); }
+/* The pointer while choosing: a crosshair, centred on the corner the drag has reached. */
+.shot .crosshair { position: absolute; width: 20em; height: 20em; transform: translate(-50%, -50%); }
+.shot .crosshair::before,
+.shot .crosshair::after {
+  content: '';
+  position: absolute;
+  background: #FFFFFF;
+  box-shadow: 0 0 0 max(.5px, .5em) rgba(0, 0, 0, .55);
+}
+.shot .crosshair::before { left: calc(50% - max(.5px, .6em)); top: 0; bottom: 0; width: max(1px, 1.2em); }
+.shot .crosshair::after { top: calc(50% - max(.5px, .6em)); left: 0; right: 0; height: max(1px, 1.2em); }
+
 /* ---------- Nothing you record leaves your Mac ---------- */
 
 .privacy {
@@ -1088,6 +1148,9 @@ body::before {
 }
 
 @media (max-width: 900px) {
+  /* One column, the words first. */
+  .control { grid-template-columns: minmax(0, 1fr); gap: 40px; padding: 110px 24px 0; }
+  .control-text { order: -1; }
   .privacy { grid-template-columns: minmax(0, 1fr); gap: 48px; padding: 120px 24px 40px; }
   .ql { right: 0; }
   .fact { grid-template-columns: 1fr; gap: 4px; }
@@ -1096,6 +1159,7 @@ body::before {
 
 /* A phone's Finder drops its sidebar and Kind column, and Quick Look sits under it, overlapping a little. */
 @media (max-width: 600px) {
+  .control { padding: 90px 20px 0; }
   .privacy { padding: 100px 20px 30px; }
   .finder-wrap { padding-bottom: 0; }
   .finder > .body { grid-template-columns: 1fr; }
